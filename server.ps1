@@ -874,6 +874,7 @@ You are a multilingual editorial parser and reading tutor. The article below may
 2. Structure the article verbatim into paragraphs and individual sentences. Put each original verbatim sentence in "en" (regardless of language). Do NOT alter, translate, summarize, or omit any source sentence in "en".
 3. Put an accurate Chinese translation into "zh". If the source language is already Chinese, put a concise plain-Chinese paraphrase or analytical note into "zh".
 4. Provide a concise 2-3 sentence Chinese overview in "summary_zh", pick a fitting "category" (e.g. News & Magazines, Books & Essays, Academic & Papers, Tech & Engineering, Business, Finance & economics, Science & technology, Culture, or a matching publication section), 2-5 concise "tags", and 5-8 high-value "vocabulary" items (with "phonetic" containing IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining stylistic/grammar nuance in context).
+5. Rate the article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner/simple everyday sentences, 2=Elementary/clear general prose, 3=Intermediate/standard journalism or essays, 4=Advanced/dense analytical prose with idioms or complex clauses, 5=Expert/highly technical, financial, or literary prose with heavy allusions or intricate syntax) and write a concise Chinese reason (<=22 chars) in "difficulty_reason".
 ${titleHint}
 Article text:
 $rawText
@@ -886,9 +887,51 @@ Output JSON Schema:
   "title": "string",
   "subtitle": "string",
   "summary_zh": "string",
+  "difficulty": 3,
+  "difficulty_reason": "string",
   "tags": [ "string" ],
   "paragraphs": [ { "sentences": [ { "en": "string", "zh": "string" } ] } ],
   "vocabulary": [ { "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" } ]
+}
+"@
+                } elseif ($taskType -eq "rate_difficulty") {
+                    $article = Get-DictValue $jobReq "article" @{}
+                    $artTitle = [string](Get-DictValue $article "title" "")
+                    $artSection = [string](Get-DictValue $article "section" "General")
+                    $artLang = [string](Get-DictValue $article "lang" "en-GB")
+                    $paras = Get-DictValue $article "paragraphs" @()
+                    $sampleBuilder = New-Object System.Text.StringBuilder
+                    $sCount = 0
+                    foreach ($p in $paras) {
+                        foreach ($st in (Get-DictValue $p "sentences" @())) {
+                            [void]$sampleBuilder.AppendLine([string](Get-DictValue $st "en" ""))
+                            $sCount++
+                            if ($sCount -ge 18) { break }
+                        }
+                        if ($sCount -ge 18) { break }
+                    }
+                    $convTitle = "AI Reader Rate Difficulty · $artTitle"
+                    $promptText = @"
+$guardrail Do NOT call any tools at all.
+
+You are a multilingual reading-level evaluator. Rate the reading difficulty of the article below on a 1 to 5 star integer scale:
+- 1: Beginner (short simple sentences, basic high-frequency vocabulary)
+- 2: Elementary (clear everyday news or narrative, light idioms)
+- 3: Intermediate (standard quality journalism/essays, moderate clauses and vocabulary)
+- 4: Advanced (dense analytical journalism, complex syntax, idioms/metaphors, domain terms)
+- 5: Expert (highly technical academic/financial/literary prose, heavy allusions, intricate inversions)
+
+Article metadata:
+- Language: $artLang
+- Section: $artSection
+- Title: $artTitle
+- Excerpt:
+$($sampleBuilder.ToString().Trim())
+
+Output JSON Schema:
+{
+  "difficulty": 3,
+  "difficulty_reason": "string (concise Chinese reason <= 22 chars)"
 }
 "@
                 } elseif ($taskType -eq "parse_pdf" -or $taskType -eq "scan_toc") {
@@ -954,6 +997,7 @@ Inspect these rendered PDF page images ($pageRangeLabel) and extract ALL editori
 3. EXCLUDE advertisements, running headers/footers, page numbers, subscription promos, and isolated chart axis numbers.
 4. Preserve every sentence of the article body VERBATIM in its ORIGINAL language inside the field "en" (regardless of language). Do NOT translate, summarize, or skip body paragraphs in "en".
 5. Provide fluent, accurate Chinese sentence translations in "zh" (if the source language is already Chinese, provide a concise plain-Chinese note/paraphrase). Provide a concise 2-3 sentence Chinese summary in "summary_zh", a fitting "category", 2-5 concise "tags", and 4-8 high-value "vocabulary" items ("phonetic" holds IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining style/grammar nuance).
+6. Rate each article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner, 2=Elementary, 3=Intermediate, 4=Advanced, 5=Expert) based on syntax complexity, vocabulary density, idioms/allusions, and domain knowledge, plus a concise Chinese reason (<=22 chars) in "difficulty_reason".
 
 Output JSON Schema:
 {
@@ -965,6 +1009,8 @@ Output JSON Schema:
       "title": "string",
       "subtitle": "string",
       "summary_zh": "string",
+      "difficulty": 3,
+      "difficulty_reason": "string",
       "tags": [ "string" ],
       "paragraphs": [ { "sentences": [ { "en": "string", "zh": "string" } ] } ],
       "vocabulary": [ { "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" } ]

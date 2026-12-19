@@ -18,9 +18,9 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 
 2. **Dedicated Full-Page Categorized Bookshelf & Search**
    - Switch between **Bookshelf** and the spacious 2-column **Reader & Tutor Workspace** from the top bar.
-   - Filter by **language**, **category/section**, **source issue**, and **study status** (`unread`, `done`, `with notes`).
-   - Sort by page order, recent imports, or shortest/longest length, and toggle between **grouped-by-section** and **flat grid** views.
-   - Search instantaneously across titles, subtitles, summaries, original sentences, translations, vocabulary notes, and topic tags. Edit each article's category, language, and tags at any time.
+   - Filter by **language**, **AI difficulty rating (`1★–5★`)**, **category/section**, **source issue**, and **study status** (`unread`, `done`, `with notes`).
+   - Sort by page order, difficulty (`1★ → 5★` or `5★ → 1★`), recent imports, or shortest/longest length, and toggle between **grouped-by-section** and **flat grid** views.
+   - Search instantaneously across titles, subtitles, summaries, original sentences, translations, vocabulary notes, and topic tags. Edit each article's category, language, difficulty rating, and tags at any time (or re-run AI difficulty evaluation in one click).
 
 3. **Dual AI Engines (Antigravity Ultra / Gemini API Key)**
    - **Antigravity Local Engine (Recommended, No API Key)**: Automatically uses the local `ConversationService` when started inside Antigravity, **or** the official standalone **Antigravity CLI (`agy`)** headless streaming backend (`--input-format stream-json --output-format stream-json`) when launched via the **`AI Reader`** shortcut outside Antigravity. Supports **Gemini Helium (`Low` / `Medium` / `High` / `XHigh`)**, **Gemini Hydrogen**, **Gemini Neon**, **Gemini Carbon**, and `Flash` / `Pro` tiers.
@@ -28,7 +28,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 
 4. **One-Click Auto-Import & Multilingual PDF Reconstruction**
    - Drag and drop any PDF directly onto the Bookshelf window (or click **Import PDF** / pick a local file in `pdfs/`).
-   - Uploaded PDFs are automatically archived into local `pdfs/` (`POST /api/pdfs/{name}`), parsed across all pages in batches, deduplicated by title, and streamed live into the categorized Bookshelf as each batch completes.
+   - Uploaded PDFs are automatically archived into local `pdfs/` (`POST /api/pdfs/{name}`), parsed across all pages in batches, rated on a **1–5 star AI difficulty scale** with a concise annotation, deduplicated by title, and streamed live into the categorized Bookshelf as each batch completes.
    - A persistent top progress banner lets you close the modal and keep reading while remaining batches finish in the background, with live batch logs and clean cancellation at any time.
    - Built-in thumbnail page picker, **Select Full PDF**, and **Table of Contents (TOC) scanner** remain available whenever you want manual page ranges.
    - Reconstructs 2-column and 3-column layouts in exact reading order while stripping advertisements, running headers/footers, and isolated chart noise.

@@ -103,6 +103,19 @@
             </label>
 
             <label class="speed-label">
+              <span>难度</span>
+              <select id="shelfDifficultySelect">
+                <option value="ALL">全部难度</option>
+                <option value="1">★☆☆☆☆ 1星 入门</option>
+                <option value="2">★★☆☆☆ 2星 基础</option>
+                <option value="3">★★★☆☆ 3星 进阶</option>
+                <option value="4">★★★★☆ 4星 深度</option>
+                <option value="5">★★★★★ 5星 专家</option>
+                <option value="unrated">未评级</option>
+              </select>
+            </label>
+
+            <label class="speed-label">
               <span>期刊</span>
               <select id="shelfIssueSelect">
                 <option value="ALL">全部期刊来源</option>
@@ -123,6 +136,8 @@
               <span>排序</span>
               <select id="shelfSortSelect">
                 <option value="page_asc" selected>按期刊页码顺序 (p.7 → p.82)</option>
+                <option value="diff_asc">按难度由易到难 (1★ → 5★)</option>
+                <option value="diff_desc">按难度由难到易 (5★ → 1★)</option>
                 <option value="recent">按最近导入/更新</option>
                 <option value="short_first">按篇幅由短到长（碎片精读）</option>
                 <option value="long_first">按篇幅由长到短（深度长文）</option>
@@ -527,14 +542,31 @@
           <span>文档语种（用于匹配母语朗读与语法外教）</span>
           <select id="selectEditLang"></select>
         </label>
+        <div class="form-grid-2">
+          <label class="form-field">
+            <span>阅读难度评级（1~5 星）</span>
+            <select id="selectEditDifficulty">
+              <option value="0">未评级</option>
+              <option value="1">★☆☆☆☆ 1星 · 入门</option>
+              <option value="2">★★☆☆☆ 2星 · 基础</option>
+              <option value="3">★★★☆☆ 3星 · 进阶</option>
+              <option value="4">★★★★☆ 4星 · 深度</option>
+              <option value="5">★★★★★ 5星 · 专家</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>难度标注说明</span>
+            <input type="text" id="inputEditDifficultyReason" placeholder="例如: 句式流畅，适合进阶精读" />
+          </label>
+        </div>
         <label class="form-field">
           <span>主题标签（用逗号分隔，便于书架检索筛选）</span>
           <input type="text" id="inputEditTags" placeholder="例如: China, Manufacturing, Robotics, Trade" />
         </label>
       </div>
       <div class="modal-footer">
-        <span class="muted-small">修改结果会自动持久化到本地文章库</span>
-        <button id="btnSaveCategory" class="btn btn-primary">保存分类</button>
+        <button id="btnAiRateInModal" class="btn btn-outline btn-sm" title="调用 AI 重新评估本文阅读难度（1~5星）">✨ AI 评定难度</button>
+        <button id="btnSaveCategory" class="btn btn-primary">保存修改</button>
       </div>
     </div>
   </div>

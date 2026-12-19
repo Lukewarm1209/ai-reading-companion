@@ -346,7 +346,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
 5. Split each paragraph cleanly into individual sentences ("sentences"). For each sentence, provide:
    - "en": exact original source-language sentence from the document
    - "zh": fluent, accurate Chinese translation (or a concise plain-Chinese paraphrase/note if the source language is already Chinese)
-6. Provide "category", 2-5 concise "tags", "summary_zh" (concise 2-3 sentence Chinese overview of background & core thesis), and 4-8 high-value "vocabulary" items ("phonetic" holds IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh" is the meaning in context; "economist_usage" explains grammar, style, or register nuance).`;
+6. Provide "category", 2-5 concise "tags", "summary_zh" (concise 2-3 sentence Chinese overview of background & core thesis), "difficulty" (integer 1 to 5 reading difficulty rating: 1=Beginner, 2=Elementary, 3=Intermediate, 4=Advanced, 5=Expert), "difficulty_reason" (concise Chinese rationale <= 22 chars), and 4-8 high-value "vocabulary" items ("phonetic" holds IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh" is the meaning in context; "economist_usage" explains grammar, style, or register nuance).`;
 
     const articleSchema = {
       type: "OBJECT",
@@ -362,6 +362,8 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
               title: { type: "STRING", description: "Main headline or heading of the article" },
               subtitle: { type: "STRING", description: "Rubric / sub-headline deck under the title, or empty string" },
               summary_zh: { type: "STRING", description: "2-3 sentence Chinese overview of background and core argument" },
+              difficulty: { type: "INTEGER", description: "Reading difficulty rating from 1 (Beginner) to 5 (Expert)" },
+              difficulty_reason: { type: "STRING", description: "Concise Chinese rationale (<= 22 chars) for the difficulty rating" },
               tags: {
                 type: "ARRAY",
                 items: { type: "STRING" },
@@ -401,7 +403,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
                 },
               },
             },
-            required: ["lang", "category", "section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
+            required: ["lang", "category", "section", "title", "subtitle", "summary_zh", "difficulty", "difficulty_reason", "paragraphs", "vocabulary"],
           },
         },
       },
@@ -473,7 +475,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
 1. Auto-detect the BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN", "it-IT", "pt-BR", "ru-RU").
 2. Structure the article verbatim into paragraphs and individual sentences. Put each original verbatim sentence into "en" (regardless of language). Do not alter, translate, summarize, or omit any source sentence in "en".
 3. Put an accurate Chinese translation into "zh" (or a concise plain-Chinese paraphrase/note if the source is already Chinese).
-4. Provide a fitting "category", 2-5 concise "tags", a concise Chinese overview ("summary_zh"), and 5-8 key vocabulary/expression notes ("vocabulary", with "phonetic" containing IPA, kana/furigana, romanization, or pinyin as appropriate).
+4. Provide a fitting "category", 2-5 concise "tags", a concise Chinese overview ("summary_zh"), a reading difficulty rating ("difficulty": integer 1 to 5, where 1=Beginner, 2=Elementary, 3=Intermediate, 4=Advanced, 5=Expert) with a concise Chinese rationale ("difficulty_reason", <= 22 chars), and 5-8 key vocabulary/expression notes ("vocabulary", with "phonetic" containing IPA, kana/furigana, romanization, or pinyin as appropriate).
 
 ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawText}`;
 
@@ -486,6 +488,8 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
         title: { type: "STRING" },
         subtitle: { type: "STRING" },
         summary_zh: { type: "STRING" },
+        difficulty: { type: "INTEGER" },
+        difficulty_reason: { type: "STRING" },
         tags: {
           type: "ARRAY",
           items: { type: "STRING" },
@@ -524,7 +528,7 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
           },
         },
       },
-      required: ["lang", "category", "section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
+      required: ["lang", "category", "section", "title", "subtitle", "summary_zh", "difficulty", "difficulty_reason", "paragraphs", "vocabulary"],
     };
 
     const data = await callGenerateContent(s.parseModel, {
@@ -537,6 +541,42 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
       },
     });
 
+    return JSON.parse(extractTextFromResponse(data));
+  }
+
+  // Evaluate 1-5 star reading difficulty for an existing article via Antigravity or Gemini API
+  async function rateArticleDifficulty(article) {
+    if (isUsingAntigravity()) {
+      const s = getSettings();
+      return runAntigravityJob({
+        taskType: "rate_difficulty",
+        model: s.antigravityModel || "flash",
+        article,
+      });
+    }
+    const s = ensureApiKey();
+    const excerpt = (article.paragraphs || [])
+      .flatMap((p) => (p.sentences || []).map((st) => st.en))
+      .slice(0, 18)
+      .join("\n");
+    const prompt = `Rate the reading difficulty of this article on a 1 to 5 integer star scale (1=Beginner, 2=Elementary, 3=Intermediate, 4=Advanced, 5=Expert) and give a concise Chinese rationale (<= 22 chars) in "difficulty_reason".\n\nLanguage: ${article.lang || "en-GB"}\nSection: ${article.section || "General"}\nTitle: ${article.title || ""}\nExcerpt:\n${excerpt}`;
+    const ratingSchema = {
+      type: "OBJECT",
+      properties: {
+        difficulty: { type: "INTEGER" },
+        difficulty_reason: { type: "STRING" },
+      },
+      required: ["difficulty", "difficulty_reason"],
+    };
+    const data = await callGenerateContent(s.qaModel, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: ratingSchema,
+        temperature: 0.15,
+        maxOutputTokens: 512,
+      },
+    });
     return JSON.parse(extractTextFromResponse(data));
   }
 
@@ -839,6 +879,7 @@ ${langGuide}
     parseEconomistPages,
     parsePdfViaAntigravity,
     parseRawTextArticle,
+    rateArticleDifficulty,
     synthesizeSpeech,
     askTutor,
   };

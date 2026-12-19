@@ -13,6 +13,7 @@
   let activeView = "shelf"; // "shelf" | "reader"
   let shelfCategoryFilter = "ALL";
   let shelfLangFilter = "ALL";
+  let shelfDifficultyFilter = "ALL";
   let shelfIssueFilter = "ALL";
   let shelfStatusFilter = "ALL";
   let shelfSortOrder = "page_asc";
@@ -95,6 +96,7 @@
     btnClearSearch: document.getElementById("btnClearSearch"),
     shelfIssueSelect: document.getElementById("shelfIssueSelect"),
     shelfLangSelect: document.getElementById("shelfLangSelect"),
+    shelfDifficultySelect: document.getElementById("shelfDifficultySelect"),
     shelfStatusSelect: document.getElementById("shelfStatusSelect"),
     shelfSortSelect: document.getElementById("shelfSortSelect"),
     btnLayoutGrouped: document.getElementById("btnLayoutGrouped"),
@@ -114,6 +116,9 @@
     selectEditCategory: document.getElementById("selectEditCategory"),
     inputCustomCategory: document.getElementById("inputCustomCategory"),
     selectEditLang: document.getElementById("selectEditLang"),
+    selectEditDifficulty: document.getElementById("selectEditDifficulty"),
+    inputEditDifficultyReason: document.getElementById("inputEditDifficultyReason"),
+    btnAiRateInModal: document.getElementById("btnAiRateInModal"),
     inputEditTags: document.getElementById("inputEditTags"),
     btnSaveCategory: document.getElementById("btnSaveCategory"),
 
@@ -506,11 +511,43 @@
     return { sentCount, wordCount: unitCount, lengthLabel };
   }
 
+  const DIFFICULTY_LABELS = {
+    1: "入门",
+    2: "基础",
+    3: "进阶",
+    4: "深度",
+    5: "专家",
+  };
+
+  function normalizeDifficulty(val) {
+    const n = Math.round(Number(val));
+    if (Number.isFinite(n) && n >= 1 && n <= 5) return n;
+    return 0;
+  }
+
+  function getDifficultyMeta(level) {
+    const n = normalizeDifficulty(level);
+    if (!n) {
+      return { level: 0, stars: "", shortLabel: "未评级", fullLabel: "未评级", cls: "" };
+    }
+    const stars = "★".repeat(n) + "☆".repeat(5 - n);
+    const zh = DIFFICULTY_LABELS[n] || "";
+    return {
+      level: n,
+      stars,
+      shortLabel: `${stars} ${zh}`,
+      fullLabel: `${stars} ${n}星 · ${zh}`,
+      cls: `diff-${n}`,
+    };
+  }
+
   function normalizeArticleRecord(art) {
     art.lang = inferLanguageCode(art);
     art.category = inferCanonicalCategory(art);
     art.pageNumber = inferPageNumber(art);
     art.issueTitle = inferIssueLabel(art);
+    art.difficulty = normalizeDifficulty(art.difficulty);
+    art.difficulty_reason = String(art.difficulty_reason || "").trim();
     if (!Array.isArray(art.tags)) art.tags = [];
     if (!Array.isArray(art.chatHistory)) art.chatHistory = [];
     const stats = getArticleStats(art, art.lang);
@@ -518,6 +555,41 @@
     art._wordCount = stats.wordCount;
     art._lengthLabel = stats.lengthLabel;
     return art;
+  }
+
+  async function aiRateSingleArticle(articleId, triggerBtn = null) {
+    if (!requireApiKeyOrOpenSettings()) return null;
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return null;
+    const origText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "⏳ AI评级中…";
+    }
+    try {
+      const res = await window.GeminiService.rateArticleDifficulty(art);
+      const lvl = normalizeDifficulty(res?.difficulty);
+      if (!lvl) throw new Error("AI 未返回有效星级 (1~5)");
+      art.difficulty = lvl;
+      art.difficulty_reason = String(res?.difficulty_reason || "").trim();
+      normalizeArticleRecord(art);
+      await saveArticleToDisk(art);
+      renderArticleShelf();
+      if (currentArticle && currentArticle.id === art.id) {
+        renderCurrentArticleBody();
+      }
+      const meta = getDifficultyMeta(lvl);
+      showToast(`✨ AI 评级完成：《${art.title}》 → ${meta.fullLabel}`);
+      return { difficulty: art.difficulty, difficulty_reason: art.difficulty_reason };
+    } catch (err) {
+      showToast("AI 评级失败: " + err.message, 4500);
+      return null;
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origText;
+      }
+    }
   }
 
   function switchMainView(viewName) {
@@ -633,6 +705,14 @@
 
     for (const art of articles) {
       if (shelfLangFilter !== "ALL" && (art.lang || "en-GB") !== shelfLangFilter) continue;
+      if (shelfDifficultyFilter === "unrated" && art.difficulty > 0) continue;
+      if (
+        shelfDifficultyFilter !== "ALL" &&
+        shelfDifficultyFilter !== "unrated" &&
+        String(art.difficulty || 0) !== shelfDifficultyFilter
+      ) {
+        continue;
+      }
       if (shelfIssueFilter !== "ALL" && art.issueTitle !== shelfIssueFilter) continue;
       if (shelfStatusFilter === "unread" && art.studyStatus === "done") continue;
       if (shelfStatusFilter === "done" && art.studyStatus !== "done") continue;
@@ -708,6 +788,18 @@
         if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
         return String(a.title || "").localeCompare(String(b.title || ""));
       }
+      if (shelfSortOrder === "diff_asc") {
+        const da = a.difficulty || 99;
+        const db = b.difficulty || 99;
+        if (da !== db) return da - db;
+        return a.pageNumber - b.pageNumber;
+      }
+      if (shelfSortOrder === "diff_desc") {
+        const da = a.difficulty || 0;
+        const db = b.difficulty || 0;
+        if (da !== db) return db - da;
+        return a.pageNumber - b.pageNumber;
+      }
       if (shelfSortOrder === "short_first") {
         return (a._wordCount || 0) - (b._wordCount || 0);
       }
@@ -725,15 +817,23 @@
     const hasFilter =
       shelfCategoryFilter !== "ALL" ||
       shelfLangFilter !== "ALL" ||
+      shelfDifficultyFilter !== "ALL" ||
       shelfIssueFilter !== "ALL" ||
       shelfStatusFilter !== "ALL" ||
       Boolean(qLower);
 
     if (el.shelfStatsSummary) {
       const langMeta = shelfLangFilter !== "ALL" ? getLanguageMeta(shelfLangFilter) : null;
+      const diffFilterLabel =
+        shelfDifficultyFilter === "unrated"
+          ? "未评级"
+          : shelfDifficultyFilter !== "ALL"
+          ? getDifficultyMeta(shelfDifficultyFilter).fullLabel
+          : "";
       el.shelfStatsSummary.innerHTML =
         `当前显示 <strong>${finalArticles.length}</strong> 篇` +
         (langMeta ? ` · 语种：<strong>${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</strong>` : "") +
+        (diffFilterLabel ? ` · 难度：<strong>${escapeHtml(diffFilterLabel)}</strong>` : "") +
         (shelfCategoryFilter !== "ALL" ? ` · 栏目：<strong>${escapeHtml(shelfCategoryFilter)}</strong>` : "") +
         (qLower ? ` · 搜寻词：<strong>"${escapeHtml(shelfSearchQuery.trim())}"</strong>` : "") +
         ` <span class="muted-small">（书架总计 ${articles.length} 篇 · 覆盖 ${orderedCats.length} 个分类 · 已精读 ${totalDone} 篇）</span>`;
@@ -765,11 +865,18 @@
       ].filter(Boolean);
 
       const langMeta = getLanguageMeta(art.lang);
+      const diffMeta = getDifficultyMeta(art.difficulty);
+      const diffBadgeHtml = diffMeta.level
+        ? `<span class="badge-diff ${diffMeta.cls}" title="${escapeHtml(
+            art.difficulty_reason ? `${diffMeta.fullLabel}：${art.difficulty_reason}` : diffMeta.fullLabel
+          )}">${escapeHtml(diffMeta.shortLabel)}</span>`
+        : `<button class="badge-diff-btn" data-ai-rate="${escapeHtml(art.id)}" title="点击调用 AI 评定本文阅读难度（1~5星）">✨ AI评级</button>`;
       return `
         <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""}" data-card-id="${escapeHtml(art.id)}">
           <div class="shelf-card-badges">
             <span class="badge-lang">${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</span>
             <span class="badge-cat">${escapeHtml(art.category)}</span>
+            ${diffBadgeHtml}
             ${art.pageRange ? `<span class="badge-page">${escapeHtml(art.pageRange)}</span>` : ""}
             ${isDone ? `<span class="badge-done">✓ 已精读</span>` : ""}
             ${noteTurns > 0 ? `<span class="badge-notes">💬 ${noteTurns} 条精讲</span>` : ""}
@@ -872,6 +979,12 @@
       });
     });
 
+    el.shelfCardsContainer.querySelectorAll("[data-ai-rate]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        aiRateSingleArticle(btn.getAttribute("data-ai-rate"), btn);
+      });
+    });
+
     el.shelfCardsContainer.querySelectorAll("[data-del-art]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-del-art");
@@ -919,6 +1032,12 @@
         ? optionsHtml
         : `<option value="${escapeHtml(currentLang)}">🌐 ${escapeHtml(currentLang)}</option>` + optionsHtml;
       el.selectEditLang.value = currentLang;
+    }
+    if (el.selectEditDifficulty) {
+      el.selectEditDifficulty.value = String(normalizeDifficulty(art.difficulty));
+    }
+    if (el.inputEditDifficultyReason) {
+      el.inputEditDifficultyReason.value = art.difficulty_reason || "";
     }
     el.inputEditTags.value = (art.tags || []).join(", ");
     openModal("categoryModal");
@@ -1013,11 +1132,21 @@
         : "";
 
     const readerLangMeta = getLanguageMeta(currentArticle.lang);
+    const readerDiffMeta = getDifficultyMeta(currentArticle.difficulty);
+    const readerDiffHtml = readerDiffMeta.level
+      ? `<span class="badge-diff ${readerDiffMeta.cls}" title="${escapeHtml(
+          currentArticle.difficulty_reason || readerDiffMeta.fullLabel
+        )}">${escapeHtml(readerDiffMeta.fullLabel)}</span>` +
+        (currentArticle.difficulty_reason
+          ? `<span class="ed-diff-reason">${escapeHtml(currentArticle.difficulty_reason)}</span>`
+          : "")
+      : `<button class="badge-diff-btn" id="btnReaderAiRate">✨ AI 评定难度</button>`;
     el.articleContainer.innerHTML = `
       <div class="ed-top-rule"></div>
       <div class="ed-section">
         <span>${escapeHtml(currentArticle.section || "Article")}</span>
         <span class="badge-lang">${escapeHtml(readerLangMeta.flag)} ${escapeHtml(readerLangMeta.shortLabel)}</span>
+        ${readerDiffHtml}
       </div>
       <h1 class="ed-title">${escapeHtml(currentArticle.title)}</h1>
       ${currentArticle.subtitle ? `<p class="ed-subtitle">${escapeHtml(currentArticle.subtitle)}</p>` : ""}
@@ -1032,6 +1161,14 @@
       ${paragraphsHtml}
       ${vocabHtml}
     `;
+
+    // Bind reader header AI difficulty rating button if article is unrated
+    const readerRateBtn = document.getElementById("btnReaderAiRate");
+    if (readerRateBtn) {
+      readerRateBtn.addEventListener("click", () => {
+        aiRateSingleArticle(currentArticle.id, readerRateBtn);
+      });
+    }
 
     // Bind sentence click & double-click events
     el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
@@ -2154,6 +2291,8 @@
             title: artTitle,
             subtitle: art.subtitle || "",
             summary_zh: art.summary_zh || "",
+            difficulty: normalizeDifficulty(art.difficulty),
+            difficulty_reason: String(art.difficulty_reason || "").trim(),
             tags: Array.isArray(art.tags) ? art.tags : [],
             paragraphs: art.paragraphs,
             vocabulary: art.vocabulary || [],
@@ -2164,8 +2303,11 @@
           articles.unshift(record);
           newlyCreatedArticles.push(record);
           batchAdded++;
+          const diffInfo = getDifficultyMeta(record.difficulty);
           appendParseLog(
-            `✅ [${label}] 已入架：《${record.title}》 (${record.category} · ${getLanguageMeta(record.lang).shortLabel})`
+            `✅ [${label}] 已入架：《${record.title}》 (${record.category} · ${getLanguageMeta(record.lang).shortLabel}${
+              diffInfo.level ? " · " + diffInfo.shortLabel : ""
+            })`
           );
         }
 
@@ -2307,6 +2449,12 @@
         renderArticleShelf();
       });
     }
+    if (el.shelfDifficultySelect) {
+      el.shelfDifficultySelect.addEventListener("change", () => {
+        shelfDifficultyFilter = el.shelfDifficultySelect.value;
+        renderArticleShelf();
+      });
+    }
     if (el.shelfIssueSelect) {
       el.shelfIssueSelect.addEventListener("change", () => {
         shelfIssueFilter = el.shelfIssueSelect.value;
@@ -2345,14 +2493,26 @@
       el.btnResetFilters.addEventListener("click", () => {
         shelfCategoryFilter = "ALL";
         shelfLangFilter = "ALL";
+        shelfDifficultyFilter = "ALL";
         shelfIssueFilter = "ALL";
         shelfStatusFilter = "ALL";
         shelfSearchQuery = "";
         if (el.shelfSearchInput) el.shelfSearchInput.value = "";
         if (el.shelfLangSelect) el.shelfLangSelect.value = "ALL";
+        if (el.shelfDifficultySelect) el.shelfDifficultySelect.value = "ALL";
         if (el.shelfIssueSelect) el.shelfIssueSelect.value = "ALL";
         if (el.shelfStatusSelect) el.shelfStatusSelect.value = "ALL";
         renderArticleShelf();
+      });
+    }
+    if (el.btnAiRateInModal) {
+      el.btnAiRateInModal.addEventListener("click", async () => {
+        if (!editingCategoryArticleId) return;
+        const rated = await aiRateSingleArticle(editingCategoryArticleId, el.btnAiRateInModal);
+        if (rated) {
+          if (el.selectEditDifficulty) el.selectEditDifficulty.value = String(rated.difficulty);
+          if (el.inputEditDifficultyReason) el.inputEditDifficultyReason.value = rated.difficulty_reason || "";
+        }
       });
     }
     if (el.btnSaveCategory) {
@@ -2364,6 +2524,12 @@
         if (el.selectEditLang && el.selectEditLang.value) {
           art.lang = el.selectEditLang.value;
         }
+        if (el.selectEditDifficulty) {
+          art.difficulty = normalizeDifficulty(el.selectEditDifficulty.value);
+        }
+        if (el.inputEditDifficultyReason) {
+          art.difficulty_reason = el.inputEditDifficultyReason.value.trim();
+        }
         art.tags = el.inputEditTags.value
           .replace(/，/g, ",")
           .split(",")
@@ -2374,7 +2540,7 @@
         closeModal("categoryModal");
         renderArticleShelf();
         if (currentArticle && currentArticle.id === art.id) renderCurrentArticleBody();
-        showToast(`✅ 已更新《${art.title}》的分类/语种/标签`);
+        showToast(`✅ 已更新《${art.title}》的分类/语种/难度/标签`);
       });
     }
     if (el.btnToggleArticleDone) {
@@ -2723,6 +2889,8 @@
           title: art.title || el.rawTitleInput.value.trim() || "Custom Article",
           subtitle: art.subtitle || "",
           summary_zh: art.summary_zh || "",
+          difficulty: normalizeDifficulty(art.difficulty),
+          difficulty_reason: String(art.difficulty_reason || "").trim(),
           tags: Array.isArray(art.tags) ? art.tags : [],
           paragraphs: art.paragraphs || [],
           vocabulary: art.vocabulary || [],
@@ -2736,7 +2904,10 @@
         el.rawParseStatus.textContent = "";
         closeModal("importModal");
         selectArticle(record.id, true);
-        showToast(`🎉 文章解析完成！（识别语种：${getLanguageMeta(record.lang).shortLabel}）`);
+        const txtDiff = getDifficultyMeta(record.difficulty);
+        showToast(
+          `🎉 文章解析完成！（${getLanguageMeta(record.lang).shortLabel}${txtDiff.level ? " · " + txtDiff.shortLabel : ""}）`
+        );
       } catch (err) {
         el.rawParseStatus.textContent = "解析失败: " + err.message;
       } finally {
