@@ -1532,6 +1532,11 @@ try {
 
                     $toolRule = "$guardrail Do NOT call any tools at all."
                     $taskBlock = ""
+                    $oralCoach = $true
+                    if ($jobReq.ContainsKey("oralCoach") -and $null -ne $jobReq["oralCoach"]) {
+                        $oralCoach = [bool]$jobReq["oralCoach"]
+                    }
+                    $oralSchemaLine = '  "speaking_feedback": null,'
                     if ($taskType -eq "ask_voice") {
                         $b64Audio = [string](Get-DictValue $jobReq "audioWavBase64" "")
                         if ([string]::IsNullOrWhiteSpace($b64Audio)) {
@@ -1544,7 +1549,19 @@ try {
                         $wavBytes = [Convert]::FromBase64String($b64Audio)
                         [System.IO.File]::WriteAllBytes($wavPath, $wavBytes)
                         $toolRule = "$guardrail Call ONLY $readToolName on this exact audio file path: $wavPath"
-                        $taskBlock = "The learner recorded a spoken question (in Chinese, English, or the article's language: $artLang) in the WAV file at: $wavPath`nFirst transcribe their exact spoken question into ""user_question_transcript"", then answer it thoroughly in context of the anchored sentence."
+                        if ($oralCoach) {
+                            $taskBlock = @"
+The learner recorded a spoken message/question (in $artLang, English, Chinese, or mixed language) in the WAV file at: $wavPath
+1. First transcribe their exact spoken words verbatim into "user_question_transcript" (keep any original grammar slips as spoken so they can compare).
+2. Listen carefully as a supportive native speaking coach and populate "speaking_feedback":
+   - If they spoke in $artLang (or English / mixed Chinese + target language): diagnose any spoken grammar, tense, article/preposition, word-choice, or unnatural phrasing issues in "grammar_and_wording" (in Simplified Chinese), diagnose pronunciation, syllable stress, linking, ending consonants, or intonation heard directly from the WAV audio in "pronunciation_and_delivery" (in Simplified Chinese), provide the most natural native-speaker way to say what they meant in "native_expression" (in $artLang), and set "feedback_type" to "correction" (or "praise" if their spoken grammar and pronunciation were already natural). When "feedback_type" is "correction", gently mention the top 1 oral phrasing/pronunciation tip in 1 brief warm sentence at the start of "spoken_reply" before answering their article question.
+   - If they spoke 100% in Chinese while discussing a non-Chinese article: set "feedback_type" to "target_lang_demo", put an idiomatic $artLang spoken version of their exact question/comment into "native_expression", explain the key phrasing pattern in "grammar_and_wording" (in Simplified Chinese), and note key stress/linking tips for saying it aloud in "pronunciation_and_delivery" (in Simplified Chinese).
+3. Thoroughly answer their question or respond to their opinion about the article in "answer_markdown" and "spoken_reply".
+"@
+                            $oralSchemaLine = '  "speaking_feedback": { "feedback_type": "correction | praise | target_lang_demo", "native_expression": "string (地道母语口语示范，用文章原语种)", "grammar_and_wording": "string (简体中文：口语语法、用词搭配或句式纠偏与解析)", "pronunciation_and_delivery": "string (简体中文：基于录音听感的重音、发音、连读或语调建议)" },'
+                        } else {
+                            $taskBlock = "The learner recorded a spoken question (in Chinese, English, or the article's language: $artLang) in the WAV file at: $wavPath`nFirst transcribe their exact spoken question into ""user_question_transcript"", then answer it thoroughly in context of the anchored sentence."
+                        }
                         $convTitle = "AI Reader Voice QA · $artTitle"
                     } else {
                         $directive = $questionText
@@ -1608,7 +1625,8 @@ $taskBlock
 {
   "user_question_transcript": "string (语音提问填写转写文本；文字提问原样回填)",
   "answer_markdown": "string (详尽的 Markdown 精讲：语法拆解按上方语言适配指令执行并附 1-2 个仿写例句；词汇讲读音/词形、本义 vs 语境引申义与搭配；内容讲清逻辑链与现实背景)",
-  "spoken_reply": "string (100~180字的口语化中文+原文关键表达解答，不含任何星号/井号等 Markdown 符号，适合直接朗读)",
+  "spoken_reply": "string (100~200字的口语化中文+原文关键表达解答，不含任何星号/井号等 Markdown 符号，适合直接朗读)",
+$oralSchemaLine
   "key_takeaway": { "word": "string", "meaning_zh": "string", "source_sentence": "string" } // Optional; set to null if not suitable for saving
 }
 "@

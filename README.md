@@ -67,7 +67,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 5. **Multilingual Adaptive Grammar Tutor, AI Pronunciation Coaching & Post-Reading Output Loop**
    - **Dual AI Engines with Live Streaming**: Run key-free on **Antigravity Ultra** (via local `ConversationService` or standalone **Antigravity CLI `agy`** NDJSON streaming for real-time typewriter replies across **Gemini Helium / Hydrogen / Neon / Carbon**), or connect your own **Google Gemini API Key**.
-   - **Language-Adaptive Explanations & Voice Interruption (`Alt + V`)**: Tailors grammatical breakdowns automatically for English/European languages, Japanese (`ja`), Korean (`ko`), and Chinese (`zh`), with 1-click microphone barge-in questions.
+   - **Language-Adaptive Explanations & Voice Interruption with Spoken Coaching (`Alt + V`)**: Tailors grammatical breakdowns automatically for English/European languages, Japanese (`ja`), Korean (`ko`), and Chinese (`zh`), with 1-click microphone barge-in conversation that simultaneously answers your article questions and coaches your spoken grammar, natural phrasing, and pronunciation with 1-click native audio demonstrations.
    - **AI Shadowing Studio, Post-Reading Quiz/Writing & SRS Flashcards**: Record `16 kHz` shadowing audio for 1-5 star prosody/word coaching, take 3-question comprehension quizzes, get AI native editorial polish on target-vocabulary sentence writing, review **SRS Cloze flashcards**, add **3-color highlights & inline notes**, and export **Anki (`.tsv`)** or single-article **Bilingual Study Digests (`.md`)**.
 
 ---
@@ -144,7 +144,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 ## Testing
 
-See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 47-case verification matrix (static integrity, HTTP/ETag/SSRF security, multilingual CRUD & shelf index caching, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
+See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 48-case verification matrix (static integrity, HTTP/ETag/SSRF security, multilingual CRUD & shelf index caching, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
 
 - **Windows**:
   ```powershell

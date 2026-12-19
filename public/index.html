@@ -324,21 +324,21 @@
         <!-- Live Recording Meter (shown while recording) -->
         <div id="recordingBar" class="recording-bar hidden">
           <div class="rec-dot"></div>
-          <span class="rec-hint">正在聆听… 讲完再点一次麦克风发送</span>
+          <span class="rec-hint">正在倾听… 可直接用外语/中英聊文章，讲完再点麦克风发送并纠音纠错</span>
           <div class="meter-track"><div id="meterFill" class="meter-fill"></div></div>
           <button id="btnCancelRec" class="btn-mini-cancel">取消</button>
         </div>
 
         <!-- Unified Composer Form -->
         <form id="questionForm" class="composer-box">
-          <button type="button" id="btnVoiceInterrupt" class="composer-mic-btn" title="随时暂停朗读并语音提问 (快捷键 Alt+V)">
+          <button type="button" id="btnVoiceInterrupt" class="composer-mic-btn" title="语音对话与口语纠错 (快捷键 Alt+V)：开口聊文章内容，Gemini 同步纠正语法用词与发音">
             <span id="voiceBtnIcon">🎙️</span>
             <span id="voiceBtnText" class="hidden">语音提问</span>
           </button>
           <textarea
             id="questionInput"
             rows="1"
-            placeholder="提问语法与句意，或点 🎙️ 语音提问…"
+            placeholder="输入问题，或点 🎙️ 开口聊文章（自动纠正口语与发音）…"
           ></textarea>
           <button type="submit" id="btnSendQuestion" class="composer-send-btn" title="发送提问 (Enter)">发送</button>
         </form>
@@ -691,6 +691,11 @@
         <label class="form-field checkbox-inline">
           <input type="checkbox" id="chkAutoSpeakReply" checked />
           <span>自由/语音提问后自动语音播报解答（语法拆解 / 句意背景 / 词汇仿写默认关闭自动朗读）</span>
+        </label>
+
+        <label class="form-field checkbox-inline">
+          <input type="checkbox" id="chkVoiceOralCoach" checked />
+          <span>语音对话时自动纠正我的口语语法、地道用词与发音（并附母语示范朗读）</span>
         </label>
 
         <details id="geminiApiDetails" class="settings-details">

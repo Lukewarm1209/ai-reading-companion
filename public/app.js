@@ -356,6 +356,7 @@
     selectTtsVoice: document.getElementById("selectTtsVoice"),
     selectAccentMode: document.getElementById("selectAccentMode"),
     chkAutoSpeakReply: document.getElementById("chkAutoSpeakReply"),
+    chkVoiceOralCoach: document.getElementById("chkVoiceOralCoach"),
     settingsTestResult: document.getElementById("settingsTestResult"),
     btnTestApi: document.getElementById("btnTestApi"),
     btnSaveSettings: document.getElementById("btnSaveSettings"),
@@ -3225,10 +3226,10 @@
     if (history.length === 0) {
       el.chatMessages.innerHTML = `
         <div class="chat-empty">
-          👋 听读过程中遇到任何<strong>长难句倒装、熟词僻义、双关修辞或宏观经济背景</strong>问题：<br/><br/>
+          👋 听读过程中遇到任何<strong>长难句倒装、熟词僻义、双关修辞或文章观点</strong>问题：<br/><br/>
           1️⃣ 直接点击句子 + 上方快捷标签；<br/>
-          2️⃣ 鼠标划选任意词组弹出浮窗提问；<br/>
-          3️⃣ 按下方 <strong>🎙️ 语音打断提问 (Alt+V)</strong> 直接开口问我！
+          2️⃣ 双击单词速查词卡，或划选词组弹出浮窗提问；<br/>
+          3️⃣ 按下方 <strong>🎙️ 语音对话 (Alt+V)</strong> 开口聊文章（支持直接用外语表达，自动纠正口语语法与发音）！
         </div>
       `;
       return;
@@ -3257,7 +3258,47 @@
         `;
       } else {
         div.className = "msg-bubble msg-assistant";
+        const fb = msg.speakingFeedback;
+        const hasOralCard = fb && typeof fb === "object" && String(fb.native_expression || "").trim().length > 0;
+        let oralCardHtml = "";
+        if (hasOralCard) {
+          const fbType = String(fb.feedback_type || "correction");
+          const badgeTitle =
+            fbType === "praise"
+              ? "🌟 口语表达很地道 · 母语级进阶参考"
+              : fbType === "target_lang_demo"
+              ? "💡 这句话用地道外语可以这样说"
+              : "🗣️ 口语教练 · 语法用词与发音纠偏";
+          const badgeCls = fbType === "praise" ? "oral-coach-badge is-praise" : "oral-coach-badge";
+          oralCardHtml = `
+            <div class="oral-coach-card">
+              <div class="oral-coach-head">
+                <span class="${badgeCls}">${badgeTitle}</span>
+                <div class="oral-coach-actions">
+                  <button type="button" class="btn-mini" data-speak-oral-idx="${idx}" title="收听母语级地道口语示范">🔊 听示范</button>
+                  <button type="button" class="btn-mini" data-save-oral-idx="${idx}" title="将这句地道口语表达存入生词本">⭐ 存句型</button>
+                </div>
+              </div>
+              <div class="oral-native-box">${escapeHtml(fb.native_expression)}</div>
+              ${
+                fb.grammar_and_wording
+                  ? `<div class="oral-coach-point"><strong>✏️ 语法与用词：</strong>${escapeHtml(
+                      fb.grammar_and_wording
+                    )}</div>`
+                  : ""
+              }
+              ${
+                fb.pronunciation_and_delivery
+                  ? `<div class="oral-coach-point"><strong>🎙️ 发音与语调：</strong>${escapeHtml(
+                      fb.pronunciation_and_delivery
+                    )}</div>`
+                  : ""
+              }
+            </div>
+          `;
+        }
         div.innerHTML = `
+          ${oralCardHtml}
           <div class="msg-markdown">${renderSimpleMarkdown(msg.markdown || msg.text)}</div>
           <div class="msg-actions">
             ${
@@ -3282,6 +3323,29 @@
       btn.addEventListener("click", () => {
         const targetIdx = parseInt(btn.getAttribute("data-jump-sent"), 10);
         if (!Number.isNaN(targetIdx)) jumpToSentenceAndFlash(targetIdx);
+      });
+    });
+
+    el.chatMessages.querySelectorAll("[data-speak-oral-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const msg = currentArticle.chatHistory[parseInt(btn.getAttribute("data-speak-oral-idx"), 10)];
+        const expr = msg?.speakingFeedback?.native_expression;
+        if (expr) speakSnippet(expr, false, btn);
+      });
+    });
+
+    el.chatMessages.querySelectorAll("[data-save-oral-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const msg = currentArticle.chatHistory[parseInt(btn.getAttribute("data-save-oral-idx"), 10)];
+        const fb = msg?.speakingFeedback;
+        if (fb?.native_expression) {
+          addVocabEntry({
+            word: fb.native_expression,
+            meaning_zh: fb.grammar_and_wording || "地道口语表达示范",
+            source_sentence: fb.native_expression,
+            article_title: currentArticle?.title || "",
+          });
+        }
       });
     });
 
@@ -3338,7 +3402,7 @@
     const loadingBubble = document.createElement("div");
     loadingBubble.className = "msg-bubble msg-assistant";
     loadingBubble.textContent = audioWavBase64
-      ? "🎧 Gemini 正在识别你的语音并拆解语法/语境…"
+      ? "🎧 Gemini 正在倾听你的口语发音、诊断语法表达并结合全文构思回答…"
       : "🧠 Gemini 外教正在拆解句子结构与背景…";
     const emptyHint = el.chatMessages.querySelector(".chat-empty");
     if (emptyHint) emptyHint.remove();
@@ -3392,6 +3456,7 @@
         text: result.answer_markdown,
         markdown: result.answer_markdown,
         spokenReply: result.spoken_reply,
+        speakingFeedback: result.speaking_feedback || null,
         keyTakeaway: result.key_takeaway || null,
       });
 
@@ -4202,6 +4267,7 @@
     el.selectTtsVoice.value = s.ttsVoice || "Kore";
     el.selectAccentMode.value = s.ttsAccentMode || "verbatim";
     el.chkAutoSpeakReply.checked = s.autoSpeakReply !== false;
+    if (el.chkVoiceOralCoach) el.chkVoiceOralCoach.checked = s.voiceOralCoach !== false;
     el.settingsTestResult.textContent = "";
     syncSettingsModalVisibility();
   }
@@ -4218,6 +4284,7 @@
       ttsVoice: el.selectTtsVoice.value,
       ttsAccentMode: el.selectAccentMode.value,
       autoSpeakReply: el.chkAutoSpeakReply.checked,
+      voiceOralCoach: el.chkVoiceOralCoach ? el.chkVoiceOralCoach.checked : true,
     });
     updateApiStatusIndicator();
     if (activeView === "reader") {
@@ -5053,6 +5120,16 @@
           lines.push("");
         } else {
           lines.push("### 🎓 外教精讲");
+          if (msg.speakingFeedback?.native_expression) {
+            lines.push(`> 🗣️ **地道口语示范**：${msg.speakingFeedback.native_expression}`);
+            if (msg.speakingFeedback.grammar_and_wording) {
+              lines.push(`> - ✏️ **语法与用词**：${msg.speakingFeedback.grammar_and_wording}`);
+            }
+            if (msg.speakingFeedback.pronunciation_and_delivery) {
+              lines.push(`> - 🎙️ **发音与语调**：${msg.speakingFeedback.pronunciation_and_delivery}`);
+            }
+            lines.push("");
+          }
           lines.push(msg.markdown || msg.text || "");
           lines.push("");
         }

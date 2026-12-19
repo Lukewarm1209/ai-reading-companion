@@ -280,6 +280,21 @@ Invoke-TestCase "TC-047" "UX flow polish: zero blocking prompt/confirm, dblclick
     Assert-True ($gemJs -match 'AbortError' -and $gemJs -match 'signal') "Missing AbortSignal cancellation support in gemini.js"
 }
 
+Invoke-TestCase "TC-048" "Voice Q&A spoken grammar, phrasing & pronunciation coach contract across backends & UI" {
+    $winSrv = [System.IO.File]::ReadAllText((Join-Path $RootDir "server.ps1"), [System.Text.Encoding]::UTF8)
+    $macSrv = [System.IO.File]::ReadAllText((Join-Path $RootDir "server_mac.py"), [System.Text.Encoding]::UTF8)
+    $gemJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\gemini.js"), [System.Text.Encoding]::UTF8)
+    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
+    foreach ($tok in @("speaking_feedback", "native_expression", "grammar_and_wording", "pronunciation_and_delivery")) {
+        Assert-True ($winSrv.Contains($tok)) "server.ps1 missing oral coaching field '$tok'"
+        Assert-True ($macSrv.Contains($tok)) "server_mac.py missing oral coaching field '$tok'"
+        Assert-True ($gemJs.Contains($tok)) "gemini.js missing oral coaching field '$tok'"
+    }
+    Assert-True ($html.Contains('id="chkVoiceOralCoach"')) "index.html missing #chkVoiceOralCoach"
+    Assert-True ($appJs.Contains("oral-coach-card") -and $appJs.Contains("data-speak-oral-idx")) "app.js missing oral coaching card renderer"
+}
+
 # ============================================================
 # Start Isolated Test Server Instance for Suites 2-6
 # ============================================================

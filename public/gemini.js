@@ -18,6 +18,7 @@ window.GeminiService = (function () {
     ttsVoice: "Kore",
     ttsAccentMode: "verbatim",
     autoSpeakReply: true,
+    voiceOralCoach: true,
     autoResumeAfterVoiceQA: false,
   };
 
@@ -968,6 +969,7 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
           selectedText,
           questionText,
           audioWavBase64,
+          oralCoach: Boolean(audioWavBase64 && s.voiceOralCoach !== false),
           mode,
           recentHistory,
         },
@@ -1025,8 +1027,9 @@ ${langGuide}
    - 若涉及**语法/长难句**：按上方语言适配指令拆解，并给出 1-2 个地道仿写例句；
    - 若涉及**词汇/短语**：给出读音/词形变化、语境精准含义、本义 vs 引申义/隐喻、常见搭配；
    - 若涉及**内容/背景**：结合上下文通俗讲清作者的逻辑链条、言外之意或现实背景。
-3. "spoken_reply": 面向语音播报的口语化简明讲解（100~180字左右，亲切自然，不要包含星号/井号等 Markdown 符号，适合直接朗读）。
-4. "key_takeaway": (可选) 如果本次提问非常适合收入生词本或长难句卡片，提取一个核心词条对象 { "word": "核心词或句型", "meaning_zh": "精炼释义与用法要点", "source_sentence": "对应的原文原句" }；若无需收录可填 null。`;
+3. "spoken_reply": 面向语音播报的口语化简明讲解（100~200字左右，亲切自然，不要包含星号/井号等 Markdown 符号，适合直接朗读）。
+4. "speaking_feedback": (仅当本次为语音提问且开启口语纠错时填写，文字提问填 null) 作为母语口语教练诊断学习者刚才那段语音的口语表达与发音：{ "feedback_type": "correction | praise | target_lang_demo", "native_expression": "用文章原语种 ${artLang} 改写的最地道母语口语说法", "grammar_and_wording": "简体中文：指出刚才口语中的语法、时态、介词/冠词搭配或中式表达问题（若全用中文提问，则点拨上方地道外语说法的核心句型）", "pronunciation_and_delivery": "简体中文：基于真实音频听感指出单词重音、发音饱满度、尾音、连读或语调建议（若全用中文提问，则提示跟读上方外语说法的重音连读要点）" }。
+5. "key_takeaway": (可选) 如果本次提问非常适合收入生词本或长难句卡片，提取一个核心词条对象 { "word": "核心词或句型", "meaning_zh": "精炼释义与用法要点", "source_sentence": "对应的原文原句" }；若无需收录可填 null。`;
 
     const responseSchema = {
       type: "OBJECT",
@@ -1034,6 +1037,16 @@ ${langGuide}
         user_question_transcript: { type: "STRING" },
         answer_markdown: { type: "STRING" },
         spoken_reply: { type: "STRING" },
+        speaking_feedback: {
+          type: "OBJECT",
+          nullable: true,
+          properties: {
+            feedback_type: { type: "STRING" },
+            native_expression: { type: "STRING" },
+            grammar_and_wording: { type: "STRING" },
+            pronunciation_and_delivery: { type: "STRING" },
+          },
+        },
         key_takeaway: {
           type: "OBJECT",
           nullable: true,
@@ -1060,6 +1073,7 @@ ${langGuide}
 
     const userParts = [];
     if (audioWavBase64) {
+      const wantOralCoach = s.voiceOralCoach !== false;
       userParts.push({
         inlineData: {
           mimeType: "audio/wav",
@@ -1067,7 +1081,9 @@ ${langGuide}
         },
       });
       userParts.push({
-        text: `学习者刚刚按下了「语音打断提问」并录制了上面这段语音。请先识别学习者问了什么（填入 user_question_transcript），然后结合当前锚定句子 "${anchorSentence || ""}"（语种 ${artLang}）给出详尽文字解析与口语化语音答复。`,
+        text: wantOralCoach
+          ? `学习者刚刚按下了「语音对话提问」并录制了上面这段语音。请：1) 逐字准确转写学习者原话填入 user_question_transcript（保留原话中的口语语法瑕疵以便对比）；2) 仔细倾听录音，在 speaking_feedback 中诊断其口语语法用词与真实发音语调问题，并给出最地道的 ${artLang} 母语口语说法（若学习者全用中文提问，则将 speaking_feedback.feedback_type 设为 target_lang_demo，给出这句提问的地道 ${artLang} 口语表达及发音要点；若有口语纠偏，请在 spoken_reply 开头用一句温和自然的话先顺带点拨一下）；3) 结合全文与当前锚定句子 "${anchorSentence || ""}" 详尽回答文章问题。`
+          : `学习者刚刚按下了「语音打断提问」并录制了上面这段语音。请先识别学习者问了什么（填入 user_question_transcript），然后结合当前锚定句子 "${anchorSentence || ""}"（语种 ${artLang}）给出详尽文字解析与口语化语音答复（speaking_feedback 填 null）。`,
       });
     } else {
       let directive = questionText || "请详细解析这句话的语法结构、核心词汇和句意。";

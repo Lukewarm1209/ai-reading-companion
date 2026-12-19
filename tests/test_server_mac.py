@@ -192,6 +192,25 @@ class StaticAndFrontendContractTests(unittest.TestCase):
             self.assertIn(f'id="{dom_id}"', html)
         self.assertIn("AbortError", gem_js)
 
+    def test_tc048_voice_oral_coaching_contract(self):
+        win_srv = (ROOT_DIR / "server.ps1").read_text(encoding="utf-8")
+        mac_srv = (ROOT_DIR / "server_mac.py").read_text(encoding="utf-8")
+        gem_js = (ROOT_DIR / "public" / "gemini.js").read_text(encoding="utf-8")
+        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
+        for tok in (
+            "speaking_feedback",
+            "native_expression",
+            "grammar_and_wording",
+            "pronunciation_and_delivery",
+        ):
+            self.assertIn(tok, win_srv)
+            self.assertIn(tok, mac_srv)
+            self.assertIn(tok, gem_js)
+        self.assertIn('id="chkVoiceOralCoach"', html)
+        self.assertIn("oral-coach-card", app_js)
+        self.assertIn("data-speak-oral-idx", app_js)
+
 
 class ServerMacApiTests(unittest.TestCase):
     @classmethod
