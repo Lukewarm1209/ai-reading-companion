@@ -635,12 +635,12 @@ function Prune-IdleAgyWorkers {
 
 function Get-ArticlesDirSignature {
     $files = Get-ChildItem -Path $ArticlesDir -Filter "*.json" -File -ErrorAction SilentlyContinue
-    if (-not $files -or $files.Count -eq 0) { return "0|0" }
+    if (-not $files -or $files.Count -eq 0) { return "v2|0|0" }
     $maxTicks = [int64]0
     foreach ($f in $files) {
         if ($f.LastWriteTimeUtc.Ticks -gt $maxTicks) { $maxTicks = $f.LastWriteTimeUtc.Ticks }
     }
-    return "$($files.Count)|$maxTicks"
+    return "v2|$($files.Count)|$maxTicks"
 }
 
 function Build-ArticleSummaryRecord($Obj) {
@@ -649,12 +649,21 @@ function Build-ArticleSummaryRecord($Obj) {
     $langCode = [string](Get-DictValue $Obj "lang" "")
     $isCjk = ($langCode -match '^(ja|zh|ko)')
     $paras = Get-DictValue $Obj "paragraphs" @()
+    $previewEn = ""
+    $previewZh = ""
     foreach ($p in $paras) {
         $sArr = Get-DictValue $p "sentences" @()
         foreach ($st in $sArr) {
             $sentCount++
             $enTxt = ([string](Get-DictValue $st "en" "")).Trim()
+            $zhTxt = ([string](Get-DictValue $st "zh" "")).Trim()
             if ($enTxt) {
+                if ($previewEn.Length -lt 260) {
+                    $previewEn = if ($previewEn) { "$previewEn $enTxt" } else { $enTxt }
+                }
+                if ($zhTxt -and $previewZh.Length -lt 180) {
+                    $previewZh = if ($previewZh) { "$previewZh $zhTxt" } else { $zhTxt }
+                }
                 if ($isCjk) {
                     $wordCount += ($enTxt -replace '\s+', '').Length
                 } else {
@@ -663,8 +672,17 @@ function Build-ArticleSummaryRecord($Obj) {
             }
         }
     }
+    if ($previewEn.Length -gt 320) { $previewEn = $previewEn.Substring(0, 320) + "…" }
+    if ($previewZh.Length -gt 200) { $previewZh = $previewZh.Substring(0, 200) + "…" }
     $chatHist = Get-DictValue $Obj "chatHistory" @()
-    $noteCount = [int][Math]::Floor((@($chatHist).Count) / 2)
+    $inlineNoteCnt = 0
+    $annObj = Get-DictValue $Obj "annotations" $null
+    if ($annObj -is [System.Collections.IDictionary]) {
+        foreach ($av in $annObj.Values) {
+            if ($av -and [string](Get-DictValue $av "note" "")) { $inlineNoteCnt++ }
+        }
+    }
+    $noteCount = [int][Math]::Floor((@($chatHist).Count) / 2) + $inlineNoteCnt
     $vocabWords = New-Object 'System.Collections.Generic.List[string]'
     $vocabArr = Get-DictValue $Obj "vocabulary" @()
     $vLimit = 0
@@ -697,11 +715,15 @@ function Build-ArticleSummaryRecord($Obj) {
         difficulty = [int](Get-DictValue $Obj "difficulty" 0)
         difficulty_reason = [string](Get-DictValue $Obj "difficulty_reason" "")
         tags = [string[]]$tagsList.ToArray()
+        starred = [bool](Get-DictValue $Obj "starred" $false)
+        archived = [bool](Get-DictValue $Obj "archived" $false)
         studyStatus = [string](Get-DictValue $Obj "studyStatus" "")
         progressPct = [int](Get-DictValue $Obj "progressPct" 0)
         lastSentenceIdx = [int](Get-DictValue $Obj "lastSentenceIdx" 0)
         noteCount = $noteCount
         vocabWords = [string[]]$vocabWords.ToArray()
+        firstPreviewEn = $previewEn
+        firstPreviewZh = $previewZh
         _sentCount = $sentCount
         _wordCount = $wordCount
         _isSummary = $true
@@ -1306,6 +1328,98 @@ try {
                 }
                 $joined = "[" + ($items -join ",") + "]"
                 Send-Json $Res $joined
+                continue
+            }
+
+            if ($Path -eq "/api/articles/batch" -and $Method -eq "POST") {
+                $bodyBytes = Read-RequestBytes $Req
+                $bodyText = $Utf8NoBom.GetString($bodyBytes).Trim()
+                if (-not $bodyText.StartsWith("{")) {
+                    Send-Json $Res '{"ok":false,"error":"Invalid JSON payload"}' 400
+                    continue
+                }
+                $batchReq = $JsonSerializer.DeserializeObject($bodyText)
+                $action = ([string](Get-DictValue $batchReq "action" "")).ToLowerInvariant()
+                $rawIds = @(Get-DictValue $batchReq "ids" @())
+                if ($rawIds.Count -eq 0) {
+                    Send-Json $Res '{"ok":false,"error":"Missing ids array"}' 400
+                    continue
+                }
+
+                if ($action -eq "delete") {
+                    $deleted = 0
+                    foreach ($rid in $rawIds) {
+                        $sid = Get-SafeId ([string]$rid)
+                        if (-not $sid) { continue }
+                        $fp = Join-Path $ArticlesDir "$sid.json"
+                        if (Test-Path $fp -PathType Leaf) {
+                            Remove-Item $fp -Force -ErrorAction SilentlyContinue
+                            $deleted++
+                        }
+                        Get-ChildItem -Path $AudioDir -Filter "${sid}_*.wav" -ErrorAction SilentlyContinue |
+                            ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
+                    }
+                    $ShelfIndexCache.signature = ""
+                    Send-Json $Res "{`"ok`":true,`"deleted`":$deleted}"
+                    continue
+                }
+
+                if ($action -eq "patch") {
+                    $patchObj = Get-DictValue $batchReq "patch" $null
+                    if (-not ($patchObj -is [System.Collections.IDictionary])) {
+                        Send-Json $Res '{"ok":false,"error":"Missing patch object"}' 400
+                        continue
+                    }
+                    $updated = 0
+                    $directFields = @("starred", "archived", "studyStatus", "category", "issueTitle", "title", "subtitle", "lang", "difficulty", "difficulty_reason", "tags")
+                    foreach ($rid in $rawIds) {
+                        $sid = Get-SafeId ([string]$rid)
+                        if (-not $sid) { continue }
+                        $fp = Join-Path $ArticlesDir "$sid.json"
+                        if (-not (Test-Path $fp -PathType Leaf)) { continue }
+                        try {
+                            $rawArt = [System.IO.File]::ReadAllText($fp, $Utf8NoBom)
+                            $artObj = $JsonSerializer.DeserializeObject($rawArt)
+                            if (-not ($artObj -is [System.Collections.IDictionary])) { continue }
+                            foreach ($k in $directFields) {
+                                if ($patchObj.ContainsKey($k)) {
+                                    $artObj[$k] = $patchObj[$k]
+                                }
+                            }
+                            if ($patchObj.ContainsKey("studyStatus") -and [string]$patchObj["studyStatus"] -eq "done") {
+                                $artObj["progressPct"] = 100
+                            }
+                            if ($patchObj.ContainsKey("addTags") -or $patchObj.ContainsKey("removeTags")) {
+                                $curTags = New-Object 'System.Collections.Generic.List[string]'
+                                foreach ($t in @(Get-DictValue $artObj "tags" @())) {
+                                    if ($t) { $curTags.Add([string]$t) }
+                                }
+                                foreach ($addT in @(Get-DictValue $patchObj "addTags" @())) {
+                                    $cleanT = ([string]$addT).Trim()
+                                    if ($cleanT -and -not ($curTags | Where-Object { $_.Equals($cleanT, [System.StringComparison]::OrdinalIgnoreCase) })) {
+                                        $curTags.Add($cleanT)
+                                    }
+                                }
+                                $remSet = @(Get-DictValue $patchObj "removeTags" @() | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
+                                if ($remSet.Count -gt 0) {
+                                    $kept = New-Object 'System.Collections.Generic.List[string]'
+                                    foreach ($ct in $curTags) {
+                                        if ($remSet -notcontains $ct.ToLowerInvariant()) { $kept.Add($ct) }
+                                    }
+                                    $curTags = $kept
+                                }
+                                $artObj["tags"] = [string[]]$curTags.ToArray()
+                            }
+                            [System.IO.File]::WriteAllText($fp, $JsonSerializer.Serialize($artObj), $Utf8NoBom)
+                            $updated++
+                        } catch {}
+                    }
+                    $ShelfIndexCache.signature = ""
+                    Send-Json $Res "{`"ok`":true,`"updated`":$updated}"
+                    continue
+                }
+
+                Send-Json $Res '{"ok":false,"error":"Unsupported batch action"}' 400
                 continue
             }
 

@@ -211,6 +211,41 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         self.assertIn("oral-coach-card", app_js)
         self.assertIn("data-speak-oral-idx", app_js)
 
+    def test_tc050_bookshelf_management_contracts(self):
+        html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        css = (ROOT_DIR / "public" / "styles.css").read_text(encoding="utf-8")
+        for dom_id in (
+            "btnDimCategory",
+            "btnDimIssue",
+            "btnLayoutList",
+            "issueQuickActions",
+            "btnToggleBatchMode",
+            "batchActionBar",
+            "btnBatchMerge",
+            "btnBatchEditMeta",
+            "quickPeekModal",
+            "batchEditModal",
+            "inputEditTitle",
+            "inputEditIssueTitle",
+            "btnToggleCurrentStar",
+            "btnToggleCurrentArchive",
+        ):
+            self.assertIn(f'id="{dom_id}"', html)
+        for fn in (
+            "batchPatchArticles",
+            "mergeSelectedArticles",
+            "openQuickPeekModal",
+            "openBatchEditModal",
+            "batchDeleteArticlesWithUndo",
+            "batchExportMarkdown",
+            "findExistingDuplicateArticle",
+        ):
+            self.assertIn(fn, app_js)
+        for cls_sel in (".shelf-list-wrap", ".batch-action-bar", ".quick-peek-modal", ".star-toggle-btn"):
+            self.assertIn(cls_sel, css)
+        self.assertIsNone(re.search(r"\b(?:window\.)?(?:prompt|confirm)\s*\(", app_js))
+
 
 class ServerMacApiTests(unittest.TestCase):
     @classmethod
@@ -342,6 +377,72 @@ class ServerMacApiTests(unittest.TestCase):
         self.assertEqual(st_d, 200)
         st_gone, _, _ = http_req("GET", f"{BASE_URL}/api/audio/art_mac_1_s0.wav")
         self.assertEqual(st_gone, 404)
+
+    def test_tc049_batch_patch_delete_and_v2_summary(self):
+        for idx in (1, 2):
+            art = {
+                "id": f"mac_batch_{idx}",
+                "lang": "en-GB",
+                "category": "Briefing",
+                "issueTitle": "Old Issue",
+                "title": f"Batch Part {idx}",
+                "tags": ["OldTag", "KeepTag"],
+                "paragraphs": [
+                    {"sentences": [{"en": f"Opening sentence {idx}.", "zh": f"Opening zh {idx}."}]}
+                ],
+            }
+            st, _, _ = http_req(
+                "POST",
+                f"{BASE_URL}/api/articles/mac_batch_{idx}",
+                json.dumps(art).encode("utf-8"),
+                "application/json",
+            )
+            self.assertEqual(st, 200)
+
+        wav_bytes = b"RIFF____WAVEfmt " + b"B" * 48
+        st_w, _, _ = http_req("POST", f"{BASE_URL}/api/audio/mac_batch_2_s0.wav", wav_bytes, "audio/wav")
+        self.assertEqual(st_w, 200)
+
+        patch_payload = {
+            "action": "patch",
+            "ids": ["mac_batch_1", "mac_batch_2"],
+            "patch": {
+                "starred": True,
+                "archived": True,
+                "issueTitle": "Anthology 2026",
+                "addTags": ["Priority"],
+                "removeTags": ["OldTag"],
+            },
+        }
+        st_p, _, p_body = http_req(
+            "POST",
+            f"{BASE_URL}/api/articles/batch",
+            json.dumps(patch_payload).encode("utf-8"),
+            "application/json",
+        )
+        self.assertEqual(st_p, 200)
+        self.assertEqual(json.loads(p_body.decode("utf-8"))["updated"], 2)
+
+        _, _, sum_body = http_req("GET", f"{BASE_URL}/api/articles?summary=1")
+        s1 = next(x for x in json.loads(sum_body.decode("utf-8")) if x["id"] == "mac_batch_1")
+        self.assertTrue(s1["starred"])
+        self.assertTrue(s1["archived"])
+        self.assertEqual(s1["issueTitle"], "Anthology 2026")
+        self.assertIn("Priority", s1["tags"])
+        self.assertNotIn("OldTag", s1["tags"])
+        self.assertIn("Opening sentence 1.", s1["firstPreviewEn"])
+
+        del_payload = {"action": "delete", "ids": ["mac_batch_1", "mac_batch_2"]}
+        st_d, _, d_body = http_req(
+            "POST",
+            f"{BASE_URL}/api/articles/batch",
+            json.dumps(del_payload).encode("utf-8"),
+            "application/json",
+        )
+        self.assertEqual(st_d, 200)
+        self.assertEqual(json.loads(d_body.decode("utf-8"))["deleted"], 2)
+        self.assertEqual(http_req("GET", f"{BASE_URL}/api/articles/mac_batch_1")[0], 404)
+        self.assertEqual(http_req("GET", f"{BASE_URL}/api/audio/mac_batch_2_s0.wav")[0], 404)
 
     def test_tc024_to_tc028_pdf_and_epub(self):
         pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"

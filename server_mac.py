@@ -673,9 +673,9 @@ def prune_idle_agy_workers():
 def get_articles_dir_signature() -> str:
     files = [f for f in ARTICLES_DIR.glob("*.json") if f.is_file()]
     if not files:
-        return "0|0"
+        return "v2|0|0"
     max_ns = max(f.stat().st_mtime_ns for f in files)
-    return f"{len(files)}|{max_ns}"
+    return f"v2|{len(files)}|{max_ns}"
 
 
 def build_article_summary_record(obj: dict) -> dict:
@@ -683,16 +683,33 @@ def build_article_summary_record(obj: dict) -> dict:
     is_cjk = bool(re.match(r"^(ja|zh|ko)", lang_code, re.I))
     sent_count = 0
     word_count = 0
+    preview_en = ""
+    preview_zh = ""
     for p in obj.get("paragraphs") or []:
         for st in p.get("sentences") or []:
             sent_count += 1
             en_txt = str(st.get("en") or "").strip()
+            zh_txt = str(st.get("zh") or "").strip()
             if en_txt:
+                if len(preview_en) < 260:
+                    preview_en = f"{preview_en} {en_txt}".strip() if preview_en else en_txt
+                if zh_txt and len(preview_zh) < 180:
+                    preview_zh = f"{preview_zh} {zh_txt}".strip() if preview_zh else zh_txt
                 if is_cjk:
                     word_count += len(re.sub(r"\s+", "", en_txt))
                 else:
                     word_count += len(en_txt.split())
+    if len(preview_en) > 320:
+        preview_en = preview_en[:320] + "…"
+    if len(preview_zh) > 200:
+        preview_zh = preview_zh[:200] + "…"
     chat_hist = obj.get("chatHistory") or []
+    ann_obj = obj.get("annotations")
+    inline_notes = 0
+    if isinstance(ann_obj, dict):
+        for av in ann_obj.values():
+            if isinstance(av, dict) and str(av.get("note") or "").strip():
+                inline_notes += 1
     vocab_words = [
         str(v.get("word") or "")
         for v in (obj.get("vocabulary") or [])[:6]
@@ -715,11 +732,15 @@ def build_article_summary_record(obj: dict) -> dict:
         "difficulty": int(obj.get("difficulty") or 0),
         "difficulty_reason": str(obj.get("difficulty_reason") or ""),
         "tags": [str(t) for t in (obj.get("tags") or []) if t],
+        "starred": bool(obj.get("starred", False)),
+        "archived": bool(obj.get("archived", False)),
         "studyStatus": str(obj.get("studyStatus") or ""),
         "progressPct": int(obj.get("progressPct") or 0),
         "lastSentenceIdx": int(obj.get("lastSentenceIdx") or 0),
-        "noteCount": len(chat_hist) // 2,
+        "noteCount": (len(chat_hist) // 2) + inline_notes,
         "vocabWords": vocab_words,
+        "firstPreviewEn": preview_en,
+        "firstPreviewZh": preview_zh,
         "_sentCount": sent_count,
         "_wordCount": word_count,
         "_isSummary": True,
@@ -1606,6 +1627,92 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                     if txt.startswith("{"):
                         items.append(txt)
                 self._send_json("[" + ",".join(items) + "]")
+                return
+
+            if path == "/api/articles/batch" and method == "POST":
+                body_txt = self._read_body().decode("utf-8", errors="replace").strip()
+                if not body_txt.startswith("{"):
+                    self._send_json({"ok": False, "error": "Invalid JSON payload"}, 400)
+                    return
+                batch_req = json.loads(body_txt)
+                action = str(batch_req.get("action") or "").lower()
+                raw_ids = batch_req.get("ids") or []
+                if not isinstance(raw_ids, list) or not raw_ids:
+                    self._send_json({"ok": False, "error": "Missing ids array"}, 400)
+                    return
+
+                if action == "delete":
+                    deleted = 0
+                    for rid in raw_ids:
+                        sid = safe_id(str(rid or ""))
+                        if not sid:
+                            continue
+                        fp = ARTICLES_DIR / f"{sid}.json"
+                        if fp.is_file():
+                            fp.unlink(missing_ok=True)
+                            deleted += 1
+                        for wav in AUDIO_DIR.glob(f"{sid}_*.wav"):
+                            wav.unlink(missing_ok=True)
+                    with STATE_LOCK:
+                        SHELF_INDEX_CACHE["signature"] = ""
+                    self._send_json({"ok": True, "deleted": deleted})
+                    return
+
+                if action == "patch":
+                    patch_obj = batch_req.get("patch")
+                    if not isinstance(patch_obj, dict):
+                        self._send_json({"ok": False, "error": "Missing patch object"}, 400)
+                        return
+                    direct_fields = (
+                        "starred",
+                        "archived",
+                        "studyStatus",
+                        "category",
+                        "issueTitle",
+                        "title",
+                        "subtitle",
+                        "lang",
+                        "difficulty",
+                        "difficulty_reason",
+                        "tags",
+                    )
+                    updated = 0
+                    for rid in raw_ids:
+                        sid = safe_id(str(rid or ""))
+                        if not sid:
+                            continue
+                        fp = ARTICLES_DIR / f"{sid}.json"
+                        if not fp.is_file():
+                            continue
+                        try:
+                            art_obj = json.loads(fp.read_text(encoding="utf-8"))
+                            if not isinstance(art_obj, dict):
+                                continue
+                            for k in direct_fields:
+                                if k in patch_obj:
+                                    art_obj[k] = patch_obj[k]
+                            if patch_obj.get("studyStatus") == "done":
+                                art_obj["progressPct"] = 100
+                            if "addTags" in patch_obj or "removeTags" in patch_obj:
+                                cur_tags = [str(t) for t in (art_obj.get("tags") or []) if t]
+                                for add_t in patch_obj.get("addTags") or []:
+                                    clean_t = str(add_t or "").strip()
+                                    if clean_t and not any(ct.lower() == clean_t.lower() for ct in cur_tags):
+                                        cur_tags.append(clean_t)
+                                rem_set = {str(rt or "").strip().lower() for rt in (patch_obj.get("removeTags") or []) if str(rt or "").strip()}
+                                if rem_set:
+                                    cur_tags = [ct for ct in cur_tags if ct.lower() not in rem_set]
+                                art_obj["tags"] = cur_tags
+                            fp.write_text(json.dumps(art_obj, ensure_ascii=False), encoding="utf-8")
+                            updated += 1
+                        except Exception:
+                            pass
+                    with STATE_LOCK:
+                        SHELF_INDEX_CACHE["signature"] = ""
+                    self._send_json({"ok": True, "updated": updated})
+                    return
+
+                self._send_json({"ok": False, "error": "Unsupported batch action"}, 400)
                 return
 
             m = re.match(r"^/api/articles/([^/]+)$", path)

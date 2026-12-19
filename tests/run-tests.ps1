@@ -295,6 +295,31 @@ Invoke-TestCase "TC-048" "Voice Q&A spoken grammar, phrasing & pronunciation coa
     Assert-True ($appJs.Contains("oral-coach-card") -and $appJs.Contains("data-speak-oral-idx")) "app.js missing oral coaching card renderer"
 }
 
+Invoke-TestCase "TC-050" "High-efficiency bookshelf management contracts (triage, list view, quick peek, batch bar, merge & dedup)" {
+    $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
+    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    $css = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\styles.css"), [System.Text.Encoding]::UTF8)
+    foreach ($domId in @(
+        "btnDimCategory", "btnDimIssue", "btnLayoutList", "issueQuickActions",
+        "btnToggleBatchMode", "batchActionBar", "btnBatchMerge", "btnBatchEditMeta",
+        "quickPeekModal", "batchEditModal", "inputEditTitle", "inputEditIssueTitle",
+        "btnToggleCurrentStar", "btnToggleCurrentArchive"
+    )) {
+        Assert-True ($html.Contains("id=`"$domId`"")) "index.html missing bookshelf management DOM ID '$domId'"
+    }
+    foreach ($fn in @(
+        "batchPatchArticles", "mergeSelectedArticles", "openQuickPeekModal",
+        "openBatchEditModal", "batchDeleteArticlesWithUndo", "batchExportMarkdown",
+        "findExistingDuplicateArticle"
+    )) {
+        Assert-True ($appJs.Contains($fn)) "app.js missing bookshelf management function '$fn'"
+    }
+    foreach ($cls in @(".shelf-list-wrap", ".batch-action-bar", ".quick-peek-modal", ".star-toggle-btn")) {
+        Assert-True ($css.Contains($cls)) "styles.css missing bookshelf management selector '$cls'"
+    }
+    Assert-True ($appJs -notmatch '\b(window\.)?(prompt|confirm)\s*\(') "Found blocking native prompt() or confirm() in app.js"
+}
+
 # ============================================================
 # Start Isolated Test Server Instance for Suites 2-6
 # ============================================================
@@ -474,7 +499,7 @@ try {
         Assert-True ($null -ne $m) "Missing art_multi_1 in summary"
         Assert-Equal $m._isSummary $true "_isSummary flag"
         Assert-Equal $m._sentCount 2 "_sentCount"
-        Assert-Equal $m.noteCount 1 "noteCount"
+        Assert-Equal $m.noteCount 2 "noteCount (1 chat turn + 1 inline note)"
         Assert-True ($null -eq $m.paragraphs) "Summary should omit heavy paragraphs array"
         Assert-True (Test-Path (Join-Path $TempData "shelf_index.json")) "shelf_index.json should be persisted"
     }
@@ -526,6 +551,73 @@ try {
 
     Invoke-TestCase "TC-023" "Missing audio cache returns 404" {
         Assert-Equal (Invoke-HttpRaw "GET" "$BaseUrl/api/audio/not_cached_yet").status 404 "Expected 404"
+    }
+
+    Invoke-TestCase "TC-049" "Atomic batch metadata patch, v2 summary fields & batch delete (POST /api/articles/batch)" {
+        $b1 = $Utf8NoBom.GetBytes((@{
+            id = "batch_art_1"
+            lang = "en-GB"
+            category = "Briefing"
+            issueTitle = "Issue Old"
+            title = "Cross-Page Briefing Part 1"
+            summary_zh = "Summary 1"
+            tags = @("OldTag", "KeepTag")
+            paragraphs = @(@{ sentences = @(@{ en = "Opening preview sentence one."; zh = "Preview translation one." }) })
+        } | ConvertTo-Json -Depth 6 -Compress))
+        $b2 = $Utf8NoBom.GetBytes((@{
+            id = "batch_art_2"
+            lang = "en-GB"
+            category = "Briefing"
+            issueTitle = "Issue Old"
+            title = "Cross-Page Briefing Part 2"
+            summary_zh = "Summary 2"
+            tags = @("OldTag")
+            paragraphs = @(@{ sentences = @(@{ en = "Second article opening."; zh = "Second translation." }) })
+        } | ConvertTo-Json -Depth 6 -Compress))
+        Assert-Equal (Invoke-HttpRaw "POST" "$BaseUrl/api/articles/batch_art_1" $b1 "application/json").status 200 "Seed batch_art_1"
+        Assert-Equal (Invoke-HttpRaw "POST" "$BaseUrl/api/articles/batch_art_2" $b2 "application/json").status 200 "Seed batch_art_2"
+
+        $wavBytes = [System.Text.Encoding]::ASCII.GetBytes("RIFF____WAVEfmt " + ("B" * 48))
+        Assert-Equal (Invoke-HttpRaw "POST" "$BaseUrl/api/audio/batch_art_2_s0.wav" $wavBytes "audio/wav").status 200 "Seed batch audio"
+
+        $patchBody = $Utf8NoBom.GetBytes((@{
+            action = "patch"
+            ids = @("batch_art_1", "batch_art_2")
+            patch = @{
+                starred = $true
+                archived = $true
+                issueTitle = "Anthology 2026"
+                addTags = @("Priority", "Macro")
+                removeTags = @("OldTag")
+            }
+        } | ConvertTo-Json -Depth 5 -Compress))
+        $rPatch = Invoke-HttpRaw "POST" "$BaseUrl/api/articles/batch" $patchBody "application/json"
+        Assert-Equal $rPatch.status 200 "Batch patch HTTP status"
+        $pObj = $rPatch.text | ConvertFrom-Json
+        Assert-Equal $pObj.ok $true "Batch patch ok"
+        Assert-Equal $pObj.updated 2 "Batch patch updated count"
+
+        $sumList = (Invoke-HttpRaw "GET" "$BaseUrl/api/articles?summary=1").text | ConvertFrom-Json
+        $s1 = $sumList | Where-Object { $_.id -eq "batch_art_1" } | Select-Object -First 1
+        Assert-True ($null -ne $s1) "batch_art_1 missing from summary index"
+        Assert-Equal $s1.starred $true "Summary starred field"
+        Assert-Equal $s1.archived $true "Summary archived field"
+        Assert-Equal $s1.issueTitle "Anthology 2026" "Summary issueTitle updated"
+        Assert-True (@($s1.tags) -contains "Priority" -and @($s1.tags) -contains "KeepTag") "Batch addTags failed"
+        Assert-True (@($s1.tags) -notcontains "OldTag") "Batch removeTags failed"
+        Assert-True ($s1.firstPreviewEn -match "Opening preview sentence") "Missing v2 firstPreviewEn"
+        Assert-True ($s1.firstPreviewZh -match "Preview translation") "Missing v2 firstPreviewZh"
+
+        $delBody = $Utf8NoBom.GetBytes((@{
+            action = "delete"
+            ids = @("batch_art_1", "batch_art_2")
+        } | ConvertTo-Json -Compress))
+        $rDel = Invoke-HttpRaw "POST" "$BaseUrl/api/articles/batch" $delBody "application/json"
+        Assert-Equal $rDel.status 200 "Batch delete HTTP status"
+        $dObj = $rDel.text | ConvertFrom-Json
+        Assert-Equal $dObj.deleted 2 "Batch delete count"
+        Assert-Equal (Invoke-HttpRaw "GET" "$BaseUrl/api/articles/batch_art_1").status 404 "Deleted article should 404"
+        Assert-Equal (Invoke-HttpRaw "GET" "$BaseUrl/api/audio/batch_art_2_s0.wav").status 404 "Batch delete should purge cached WAV"
     }
 
     # ============================================================

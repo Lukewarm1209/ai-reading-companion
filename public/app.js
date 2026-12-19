@@ -18,7 +18,16 @@
   let shelfStatusFilter = "ALL";
   let shelfSortOrder = "page_asc";
   let shelfSearchQuery = "";
-  let shelfLayoutMode = "grouped"; // "grouped" | "grid"
+  let shelfLayoutMode = "grouped"; // "grouped" | "grid" | "list"
+  let shelfSidebarDim = "category"; // "category" | "issue"
+  let shelfSpecialBucket = "MAIN"; // "MAIN" | "STARRED" | "ARCHIVED"
+  let isBatchMode = false;
+  const selectedShelfIds = new Set();
+  let lastClickedShelfId = "";
+  let shelfFocusedId = "";
+  let quickPeekArticleId = "";
+  let pendingBatchDeletion = null;
+  let isInlineRenamingIssue = false;
   let editingCategoryArticleId = null;
   let lastFilteredArticleIds = [];
 
@@ -137,6 +146,8 @@
     navReaderTitle: document.getElementById("navReaderTitle"),
 
     shelfPage: document.getElementById("shelfPage"),
+    btnDimCategory: document.getElementById("btnDimCategory"),
+    btnDimIssue: document.getElementById("btnDimIssue"),
     btnRefreshShelf: document.getElementById("btnRefreshShelf"),
     shelfCategoryList: document.getElementById("shelfCategoryList"),
     shelfSearchInput: document.getElementById("shelfSearchInput"),
@@ -148,8 +159,13 @@
     shelfSortSelect: document.getElementById("shelfSortSelect"),
     btnLayoutGrouped: document.getElementById("btnLayoutGrouped"),
     btnLayoutGrid: document.getElementById("btnLayoutGrid"),
+    btnLayoutList: document.getElementById("btnLayoutList"),
     shelfStatsSummary: document.getElementById("shelfStatsSummary"),
+    issueQuickActions: document.getElementById("issueQuickActions"),
+    btnRenameIssue: document.getElementById("btnRenameIssue"),
+    btnArchiveIssue: document.getElementById("btnArchiveIssue"),
     btnStartFilteredRadio: document.getElementById("btnStartFilteredRadio"),
+    btnToggleBatchMode: document.getElementById("btnToggleBatchMode"),
     playlistQueueChip: document.getElementById("playlistQueueChip"),
     playlistQueueLabel: document.getElementById("playlistQueueLabel"),
     btnPlayQueueNow: document.getElementById("btnPlayQueueNow"),
@@ -157,6 +173,20 @@
     btnResetFilters: document.getElementById("btnResetFilters"),
     continueReadingBar: document.getElementById("continueReadingBar"),
     shelfCardsContainer: document.getElementById("shelfCardsContainer"),
+    batchActionBar: document.getElementById("batchActionBar"),
+    batchSelectedCount: document.getElementById("batchSelectedCount"),
+    btnBatchSelectAll: document.getElementById("btnBatchSelectAll"),
+    btnBatchClear: document.getElementById("btnBatchClear"),
+    btnBatchStar: document.getElementById("btnBatchStar"),
+    btnBatchDone: document.getElementById("btnBatchDone"),
+    btnBatchArchive: document.getElementById("btnBatchArchive"),
+    btnBatchEditMeta: document.getElementById("btnBatchEditMeta"),
+    btnBatchMerge: document.getElementById("btnBatchMerge"),
+    btnBatchQueue: document.getElementById("btnBatchQueue"),
+    btnBatchAiRate: document.getElementById("btnBatchAiRate"),
+    btnBatchExportMd: document.getElementById("btnBatchExportMd"),
+    btnBatchDelete: document.getElementById("btnBatchDelete"),
+    btnExitBatchMode: document.getElementById("btnExitBatchMode"),
 
     readerWorkspace: document.getElementById("readerWorkspace"),
     readerPane: document.getElementById("readerPane"),
@@ -180,6 +210,10 @@
 
     categoryModal: document.getElementById("categoryModal"),
     catModalArticleTitle: document.getElementById("catModalArticleTitle"),
+    inputEditTitle: document.getElementById("inputEditTitle"),
+    inputEditSubtitle: document.getElementById("inputEditSubtitle"),
+    inputEditIssueTitle: document.getElementById("inputEditIssueTitle"),
+    existingIssuesDatalist: document.getElementById("existingIssuesDatalist"),
     selectEditCategory: document.getElementById("selectEditCategory"),
     inputCustomCategory: document.getElementById("inputCustomCategory"),
     selectEditLang: document.getElementById("selectEditLang"),
@@ -188,6 +222,30 @@
     btnAiRateInModal: document.getElementById("btnAiRateInModal"),
     inputEditTags: document.getElementById("inputEditTags"),
     btnSaveCategory: document.getElementById("btnSaveCategory"),
+
+    quickPeekModal: document.getElementById("quickPeekModal"),
+    qpKicker: document.getElementById("qpKicker"),
+    qpBadges: document.getElementById("qpBadges"),
+    qpTitle: document.getElementById("qpTitle"),
+    qpSubtitle: document.getElementById("qpSubtitle"),
+    qpSummaryBox: document.getElementById("qpSummaryBox"),
+    qpVocabRow: document.getElementById("qpVocabRow"),
+    qpFirstEn: document.getElementById("qpFirstEn"),
+    qpFirstZh: document.getElementById("qpFirstZh"),
+    btnQpStar: document.getElementById("btnQpStar"),
+    btnQpArchive: document.getElementById("btnQpArchive"),
+    btnQpPrev: document.getElementById("btnQpPrev"),
+    btnQpNext: document.getElementById("btnQpNext"),
+    btnQpOpenReader: document.getElementById("btnQpOpenReader"),
+
+    batchEditModal: document.getElementById("batchEditModal"),
+    batchEditModalTitle: document.getElementById("batchEditModalTitle"),
+    selectBatchCategory: document.getElementById("selectBatchCategory"),
+    inputBatchCustomCategory: document.getElementById("inputBatchCustomCategory"),
+    inputBatchIssueTitle: document.getElementById("inputBatchIssueTitle"),
+    inputBatchAddTags: document.getElementById("inputBatchAddTags"),
+    inputBatchRemoveTags: document.getElementById("inputBatchRemoveTags"),
+    btnApplyBatchEdit: document.getElementById("btnApplyBatchEdit"),
 
     articleContainer: document.getElementById("articleContainer"),
     btnPlayPause: document.getElementById("btnPlayPause"),
@@ -212,6 +270,8 @@
     audioSettingsPopover: document.getElementById("audioSettingsPopover"),
     btnArticleMorePopover: document.getElementById("btnArticleMorePopover"),
     articleMorePopover: document.getElementById("articleMorePopover"),
+    btnToggleCurrentStar: document.getElementById("btnToggleCurrentStar"),
+    btnToggleCurrentArchive: document.getElementById("btnToggleCurrentArchive"),
     btnEditCurrentArticleMeta: document.getElementById("btnEditCurrentArticleMeta"),
     btnTypographyPopover: document.getElementById("btnTypographyPopover"),
     btnToggleTutorPane: document.getElementById("btnToggleTutorPane"),
@@ -617,9 +677,12 @@
       delete payload._sentCount;
       delete payload._wordCount;
       delete payload._lengthLabel;
+      delete payload._estMinutes;
       delete payload._noteCount;
       delete payload.noteCount;
       delete payload.vocabWords;
+      delete payload.firstPreviewEn;
+      delete payload.firstPreviewZh;
       await fetch(`/api/articles/${encodeURIComponent(article.id)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -834,6 +897,8 @@
     art.issueTitle = inferIssueLabel(art);
     art.difficulty = normalizeDifficulty(art.difficulty);
     art.difficulty_reason = String(art.difficulty_reason || "").trim();
+    art.starred = Boolean(art.starred);
+    art.archived = Boolean(art.archived);
     if (!Array.isArray(art.tags)) art.tags = [];
     if (!Array.isArray(art.chatHistory)) art.chatHistory = [];
     if (!art.annotations || typeof art.annotations !== "object" || Array.isArray(art.annotations)) {
@@ -847,8 +912,8 @@
         : art.studyStatus === "done"
         ? 100
         : 0;
+    const langMeta = getLanguageMeta(art.lang);
     if (art._isSummary && (!Array.isArray(art.paragraphs) || art.paragraphs.length === 0)) {
-      const langMeta = getLanguageMeta(art.lang);
       const sCnt = Number(art._sentCount) || 0;
       const wCnt = Number(art._wordCount) || 0;
       art._sentCount = sCnt;
@@ -860,9 +925,129 @@
       art._sentCount = stats.sentCount;
       art._wordCount = stats.wordCount;
       art._lengthLabel = stats.lengthLabel;
-      art._noteCount = Math.floor((art.chatHistory?.length || 0) / 2);
+      const inlineNoteCnt = Object.values(art.annotations || {}).filter(
+        (ann) => ann && String(ann.note || "").trim()
+      ).length;
+      art._noteCount = Math.floor((art.chatHistory?.length || 0) / 2) + inlineNoteCnt;
+      if (Array.isArray(art.paragraphs) && art.paragraphs.length > 0) {
+        const firstSents = (art.paragraphs[0]?.sentences || []).slice(0, 2);
+        art.firstPreviewEn = firstSents
+          .map((s) => String(s?.en || "").trim())
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, 360);
+        art.firstPreviewZh = firstSents
+          .map((s) => String(s?.zh || "").trim())
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, 260);
+      }
     }
+    art._estMinutes = Math.max(1, Math.round((art._wordCount || 0) / (langMeta.isCjk ? 360 : 210)));
     return art;
+  }
+
+  // Atomic batch metadata patch that persists directly on disk without requiring full prose hydration
+  async function batchPatchArticles(ids, patch) {
+    const cleanIds = Array.from(new Set((ids || []).map((x) => String(x || "").trim()).filter(Boolean)));
+    if (cleanIds.length === 0 || !patch || typeof patch !== "object") return 0;
+
+    const idSet = new Set(cleanIds);
+    let touchedCurrent = false;
+
+    for (const art of articles) {
+      if (!idSet.has(art.id)) continue;
+      if (Object.prototype.hasOwnProperty.call(patch, "starred")) art.starred = Boolean(patch.starred);
+      if (Object.prototype.hasOwnProperty.call(patch, "archived")) art.archived = Boolean(patch.archived);
+      if (Object.prototype.hasOwnProperty.call(patch, "studyStatus")) {
+        art.studyStatus = String(patch.studyStatus || "unread");
+        if (art.studyStatus === "done") art.progressPct = 100;
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "category") && String(patch.category || "").trim()) {
+        art.category = String(patch.category).trim();
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "issueTitle") && String(patch.issueTitle || "").trim()) {
+        art.issueTitle = String(patch.issueTitle).trim();
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "title") && String(patch.title || "").trim()) {
+        art.title = String(patch.title).trim();
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "subtitle")) {
+        art.subtitle = String(patch.subtitle || "");
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "lang") && String(patch.lang || "").trim()) {
+        art.lang = String(patch.lang).trim();
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "difficulty")) {
+        art.difficulty = normalizeDifficulty(patch.difficulty);
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, "difficulty_reason")) {
+        art.difficulty_reason = String(patch.difficulty_reason || "").trim();
+      }
+      if (Array.isArray(patch.tags)) {
+        art.tags = patch.tags.map((t) => String(t || "").trim()).filter(Boolean);
+      }
+      if (Array.isArray(patch.addTags) && patch.addTags.length > 0) {
+        const seen = new Set((art.tags || []).map((t) => String(t).toLowerCase()));
+        for (const t of patch.addTags) {
+          const clean = String(t || "").trim();
+          if (clean && !seen.has(clean.toLowerCase())) {
+            seen.add(clean.toLowerCase());
+            art.tags.push(clean);
+          }
+        }
+      }
+      if (Array.isArray(patch.removeTags) && patch.removeTags.length > 0) {
+        const rmSet = new Set(patch.removeTags.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean));
+        art.tags = (art.tags || []).filter((t) => !rmSet.has(String(t || "").toLowerCase()));
+      }
+      normalizeArticleRecord(art);
+      if (currentArticle && currentArticle.id === art.id) touchedCurrent = true;
+    }
+
+    if (touchedCurrent && currentArticle) {
+      if (el.navReaderTitle) el.navReaderTitle.textContent = currentArticle.title;
+      updateReaderDoneButton();
+      updateReaderMorePopoverActions();
+      if (!currentArticle._isSummary && activeView === "reader") {
+        renderCurrentArticleBody();
+      }
+    }
+    if (quickPeekArticleId && idSet.has(quickPeekArticleId) && el.quickPeekModal && !el.quickPeekModal.classList.contains("hidden")) {
+      populateQuickPeekContent(quickPeekArticleId);
+    }
+    renderArticleShelf();
+
+    try {
+      await fetch("/api/articles/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "patch", ids: cleanIds, patch }),
+      });
+    } catch (err) {
+      console.warn("Failed to patch batch metadata:", err);
+    }
+    return cleanIds.length;
+  }
+
+  function populateExistingIssuesDatalist() {
+    if (!el.existingIssuesDatalist) return;
+    const issues = Array.from(
+      new Set(articles.map((a) => String(a.issueTitle || "").trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
+    el.existingIssuesDatalist.innerHTML = issues
+      .map((iss) => `<option value="${escapeHtml(iss)}"></option>`)
+      .join("");
+  }
+
+  function updateReaderMorePopoverActions() {
+    if (!currentArticle) return;
+    if (el.btnToggleCurrentStar) {
+      el.btnToggleCurrentStar.textContent = currentArticle.starred ? "★ 已在重点精读（点击取消）" : "⭐ 加入重点精读";
+    }
+    if (el.btnToggleCurrentArchive) {
+      el.btnToggleCurrentArchive.textContent = currentArticle.archived ? "↺ 移回主书架" : "📥 移入归档箱";
+    }
   }
 
   // Debounced reading & listening progress persistence (P0 #1)
@@ -1055,9 +1240,146 @@
     return { matched: false, matchZone: "" };
   }
 
+  function isViewingArchivedBucket() {
+    return shelfSpecialBucket === "ARCHIVED" || shelfStatusFilter === "archived";
+  }
+
+  function isViewingStarredBucket() {
+    return shelfSpecialBucket === "STARRED" || shelfStatusFilter === "starred";
+  }
+
+  function syncBatchActionBarUI() {
+    const validIds = new Set(articles.map((a) => a.id));
+    for (const id of Array.from(selectedShelfIds)) {
+      if (!validIds.has(id)) selectedShelfIds.delete(id);
+    }
+    const selCount = selectedShelfIds.size;
+    const showBar = isBatchMode || selCount > 0;
+    if (el.batchActionBar) el.batchActionBar.classList.toggle("hidden", !showBar);
+    if (el.btnToggleBatchMode) el.btnToggleBatchMode.classList.toggle("active", showBar);
+    if (el.batchSelectedCount) el.batchSelectedCount.textContent = String(selCount);
+
+    const selectedArts = articles.filter((a) => selectedShelfIds.has(a.id));
+    const allStarred = selCount > 0 && selectedArts.every((a) => a.starred);
+    const allDone = selCount > 0 && selectedArts.every((a) => a.studyStatus === "done");
+    const allArchived = selCount > 0 && selectedArts.every((a) => a.archived);
+
+    if (el.btnBatchStar) {
+      el.btnBatchStar.disabled = selCount === 0;
+      el.btnBatchStar.textContent = allStarred ? "☆ 取消重点" : "⭐ 重点";
+    }
+    if (el.btnBatchDone) {
+      el.btnBatchDone.disabled = selCount === 0;
+      el.btnBatchDone.textContent = allDone ? "↺ 标未读" : "✓ 已学";
+    }
+    if (el.btnBatchArchive) {
+      el.btnBatchArchive.disabled = selCount === 0;
+      el.btnBatchArchive.textContent = allArchived ? "↺ 移回书架" : "📥 归档";
+    }
+    if (el.btnBatchEditMeta) el.btnBatchEditMeta.disabled = selCount === 0;
+    if (el.btnBatchMerge) el.btnBatchMerge.disabled = selCount < 2;
+    if (el.btnBatchQueue) el.btnBatchQueue.disabled = selCount === 0;
+    if (el.btnBatchAiRate) el.btnBatchAiRate.disabled = selCount === 0;
+    if (el.btnBatchExportMd) el.btnBatchExportMd.disabled = selCount === 0;
+    if (el.btnBatchDelete) el.btnBatchDelete.disabled = selCount === 0;
+    if (el.btnBatchSelectAll) {
+      const allVisSelected =
+        lastFilteredArticleIds.length > 0 && lastFilteredArticleIds.every((id) => selectedShelfIds.has(id));
+      el.btnBatchSelectAll.textContent = allVisSelected ? "取消全选" : "全选当前";
+    }
+  }
+
+  function toggleShelfSelection(articleId, shiftKey = false) {
+    if (!articleId) return;
+    if (
+      shiftKey &&
+      lastClickedShelfId &&
+      lastFilteredArticleIds.includes(lastClickedShelfId) &&
+      lastFilteredArticleIds.includes(articleId)
+    ) {
+      const aIdx = lastFilteredArticleIds.indexOf(lastClickedShelfId);
+      const bIdx = lastFilteredArticleIds.indexOf(articleId);
+      const [from, to] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+      const shouldSelect = !selectedShelfIds.has(articleId);
+      for (let i = from; i <= to; i++) {
+        const id = lastFilteredArticleIds[i];
+        if (shouldSelect) selectedShelfIds.add(id);
+        else selectedShelfIds.delete(id);
+      }
+      isBatchMode = true;
+    } else {
+      if (selectedShelfIds.has(articleId)) selectedShelfIds.delete(articleId);
+      else selectedShelfIds.add(articleId);
+    }
+    lastClickedShelfId = articleId;
+    shelfFocusedId = articleId;
+    renderArticleShelf();
+  }
+
+  async function toggleShelfArticleStar(articleId) {
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return;
+    const nextStar = !art.starred;
+    await batchPatchArticles([art.id], { starred: nextStar });
+    showToast(nextStar ? `⭐ 已加入重点精读：《${art.title}》` : `已取消重点标记：《${art.title}》`, 2200);
+  }
+
+  async function archiveShelfArticleAndAdvance(articleId, inQuickPeek = false) {
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return;
+    const prevArchived = Boolean(art.archived);
+    const nextArchived = !prevArchived;
+
+    // Determine next focus target before item leaves the current list
+    const curPos = lastFilteredArticleIds.indexOf(articleId);
+    let nextFocusId = "";
+    if (curPos >= 0 && lastFilteredArticleIds.length > 1) {
+      nextFocusId =
+        curPos + 1 < lastFilteredArticleIds.length
+          ? lastFilteredArticleIds[curPos + 1]
+          : lastFilteredArticleIds[curPos - 1];
+    }
+
+    selectedShelfIds.delete(articleId);
+    await batchPatchArticles([articleId], { archived: nextArchived });
+
+    if (nextFocusId && lastFilteredArticleIds.includes(nextFocusId)) {
+      shelfFocusedId = nextFocusId;
+      if (inQuickPeek) {
+        openQuickPeekModal(nextFocusId);
+      } else {
+        renderArticleShelf();
+      }
+    } else if (inQuickPeek) {
+      closeModal("quickPeekModal");
+    }
+
+    const shortTitle = art.title && art.title.length > 24 ? art.title.slice(0, 24) + "…" : art.title;
+    showToast(
+      nextArchived ? `📥 已归档《${shortTitle}》` : `↺ 已移回主书架《${shortTitle}》`,
+      4200,
+      {
+        label: "↩ 撤销",
+        onAction: () => {
+          batchPatchArticles([articleId], { archived: prevArchived });
+        },
+      }
+    );
+  }
+
   function renderArticleShelf() {
     articles.forEach(normalizeArticleRecord);
-    if (el.navShelfCount) el.navShelfCount.textContent = String(articles.length);
+    const activeMainArticles = articles.filter((a) => !a.archived);
+    const starredCount = articles.filter((a) => a.starred && !a.archived).length;
+    const archivedCount = articles.filter((a) => a.archived).length;
+    if (el.navShelfCount) el.navShelfCount.textContent = String(activeMainArticles.length);
+
+    if (el.btnDimCategory) el.btnDimCategory.classList.toggle("active", shelfSidebarDim === "category");
+    if (el.btnDimIssue) el.btnDimIssue.classList.toggle("active", shelfSidebarDim === "issue");
+    if (el.btnLayoutGrouped) el.btnLayoutGrouped.classList.toggle("active", shelfLayoutMode === "grouped");
+    if (el.btnLayoutGrid) el.btnLayoutGrid.classList.toggle("active", shelfLayoutMode === "grid");
+    if (el.btnLayoutList) el.btnLayoutList.classList.toggle("active", shelfLayoutMode === "list");
+
     populateLangSelectOptions();
     populateIssueSelectOptions();
 
@@ -1066,11 +1388,21 @@
       el.btnClearSearch.classList.toggle("hidden", !qLower);
     }
 
-    // 1. Pre-filter by Language, Issue, Status, and Search Query so category rail shows live counts
+    const viewingArchived = isViewingArchivedBucket();
+    const viewingStarred = isViewingStarredBucket();
+
+    // 1. Pre-filter by Workflow Bucket, Language, Difficulty, Issue, Status, and Search Query
     const baseFiltered = [];
     const matchZones = new Map();
 
     for (const art of articles) {
+      if (viewingArchived) {
+        if (!art.archived) continue;
+      } else {
+        if (art.archived) continue;
+      }
+      if (viewingStarred && !art.starred) continue;
+
       if (shelfLangFilter !== "ALL" && (art.lang || "en-GB") !== shelfLangFilter) continue;
       if (shelfDifficultyFilter === "unrated" && art.difficulty > 0) continue;
       if (
@@ -1089,7 +1421,12 @@
         continue;
       }
       if (shelfStatusFilter === "done" && art.studyStatus !== "done") continue;
-      if (shelfStatusFilter === "notes" && !((art.chatHistory && art.chatHistory.length > 0) || (art._noteCount || 0) > 0)) continue;
+      if (
+        shelfStatusFilter === "notes" &&
+        !((art.chatHistory && art.chatHistory.length > 0) || (art._noteCount || 0) > 0)
+      ) {
+        continue;
+      }
 
       const m = matchArticleSearch(art, qLower);
       if (!m.matched) continue;
@@ -1097,7 +1434,8 @@
       baseFiltered.push(art);
     }
 
-    // 2. Build Category Counts & Render Left Category Rail
+    // 2. Build Left Navigation Rail: Smart Workflow Buckets + Dual Dimension (Category vs Issue)
+    const bucketPool = viewingArchived ? articles.filter((a) => a.archived) : activeMainArticles;
     const catCounts = new Map();
     for (const art of baseFiltered) {
       catCounts.set(art.category, (catCounts.get(art.category) || 0) + 1);
@@ -1105,10 +1443,10 @@
 
     const allKnownCats = new Set([
       ...CANONICAL_CATEGORIES.map((c) => c.id),
-      ...articles.map((a) => a.category),
+      ...bucketPool.map((a) => a.category),
     ]);
     const orderedCats = Array.from(allKnownCats)
-      .filter((catId) => articles.some((a) => a.category === catId))
+      .filter((catId) => bucketPool.some((a) => a.category === catId))
       .sort((a, b) => getCategoryMeta(a).order - getCategoryMeta(b).order);
 
     if (shelfCategoryFilter !== "ALL" && !orderedCats.includes(shelfCategoryFilter)) {
@@ -1116,35 +1454,139 @@
     }
 
     if (el.shelfCategoryList) {
-      const allBtnHtml = `
-        <button class="shelf-cat-btn ${shelfCategoryFilter === "ALL" ? "active" : ""}" data-cat-id="ALL">
-          <div class="shelf-cat-name">
-            <span class="shelf-cat-en">📚 All Sections</span>
-            <span class="shelf-cat-zh">全部栏目文章</span>
-          </div>
-          <span class="pill-count">${baseFiltered.length}</span>
-        </button>
-      `;
-      const catBtnsHtml = orderedCats
-        .map((catId) => {
-          const meta = getCategoryMeta(catId);
-          const cnt = catCounts.get(catId) || 0;
-          return `
-            <button class="shelf-cat-btn ${shelfCategoryFilter === catId ? "active" : ""}" data-cat-id="${escapeHtml(catId)}">
-              <div class="shelf-cat-name">
-                <span class="shelf-cat-en">${escapeHtml(catId)}</span>
-                <span class="shelf-cat-zh">${escapeHtml(meta.zh)}</span>
-              </div>
-              <span class="pill-count">${cnt}</span>
-            </button>
-          `;
-        })
-        .join("");
+      const isMainAllActive =
+        !viewingArchived &&
+        !viewingStarred &&
+        shelfCategoryFilter === "ALL" &&
+        (shelfSidebarDim !== "issue" || shelfIssueFilter === "ALL");
 
-      el.shelfCategoryList.innerHTML = allBtnHtml + catBtnsHtml;
+      const bucketsHtml = `
+        <button class="shelf-cat-btn ${isMainAllActive ? "active" : ""}" data-bucket-id="MAIN">
+          <div class="shelf-cat-name">
+            <span class="shelf-cat-en">📚 全部主书架</span>
+            <span class="shelf-cat-zh">待读与在读文章</span>
+          </div>
+          <span class="pill-count">${activeMainArticles.length}</span>
+        </button>
+        <button class="shelf-cat-btn ${viewingStarred ? "active" : ""}" data-bucket-id="STARRED">
+          <div class="shelf-cat-name">
+            <span class="shelf-cat-en">⭐ 重点精读</span>
+            <span class="shelf-cat-zh">高优精选必读队列</span>
+          </div>
+          <span class="pill-count">${starredCount}</span>
+        </button>
+        <button class="shelf-cat-btn ${viewingArchived ? "active" : ""}" data-bucket-id="ARCHIVED">
+          <div class="shelf-cat-name">
+            <span class="shelf-cat-en">📥 归档箱</span>
+            <span class="shelf-cat-zh">已跳过或历史封存</span>
+          </div>
+          <span class="pill-count">${archivedCount}</span>
+        </button>
+        <div class="shelf-nav-divider"></div>
+      `;
+
+      let dimItemsHtml = "";
+      if (shelfSidebarDim === "issue") {
+        const issueStatsMap = new Map();
+        for (const art of bucketPool) {
+          if (viewingStarred && !art.starred) continue;
+          const iss = art.issueTitle || "未命名来源";
+          if (!issueStatsMap.has(iss)) {
+            issueStatsMap.set(iss, { total: 0, done: 0, latestAt: "" });
+          }
+          const st = issueStatsMap.get(iss);
+          st.total++;
+          if (art.studyStatus === "done") st.done++;
+          const ts = String(art.createdAt || "");
+          if (ts > st.latestAt) st.latestAt = ts;
+        }
+        const orderedIssues = Array.from(issueStatsMap.keys()).sort((a, b) => {
+          const sa = issueStatsMap.get(a);
+          const sb = issueStatsMap.get(b);
+          if (sb.latestAt !== sa.latestAt) return sb.latestAt.localeCompare(sa.latestAt);
+          return sb.total - sa.total;
+        });
+        dimItemsHtml = orderedIssues
+          .map((iss) => {
+            const st = issueStatsMap.get(iss);
+            const pct = st.total > 0 ? Math.round((st.done / st.total) * 100) : 0;
+            const isAct = shelfIssueFilter === iss;
+            return `
+              <button class="shelf-cat-btn ${isAct ? "active" : ""}" data-issue-nav="${escapeHtml(iss)}">
+                <div class="shelf-cat-name" style="min-width:0;flex:1;">
+                  <span class="shelf-cat-en" title="${escapeHtml(iss)}">${escapeHtml(iss)}</span>
+                  <span class="shelf-cat-zh">已精读 ${st.done}/${st.total} 篇 (${pct}%)</span>
+                  <div class="shelf-issue-prog"><div class="shelf-issue-prog-fill" style="width:${pct}%"></div></div>
+                </div>
+                <span class="pill-count">${st.total}</span>
+              </button>
+            `;
+          })
+          .join("");
+      } else {
+        dimItemsHtml = orderedCats
+          .map((catId) => {
+            const meta = getCategoryMeta(catId);
+            const cnt = catCounts.get(catId) || 0;
+            return `
+              <button class="shelf-cat-btn ${shelfCategoryFilter === catId ? "active" : ""}" data-cat-id="${escapeHtml(catId)}">
+                <div class="shelf-cat-name">
+                  <span class="shelf-cat-en">${escapeHtml(catId)}</span>
+                  <span class="shelf-cat-zh">${escapeHtml(meta.zh)}</span>
+                </div>
+                <span class="pill-count">${cnt}</span>
+              </button>
+            `;
+          })
+          .join("");
+      }
+
+      el.shelfCategoryList.innerHTML = bucketsHtml + dimItemsHtml;
+
+      el.shelfCategoryList.querySelectorAll("[data-bucket-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const bId = btn.getAttribute("data-bucket-id") || "MAIN";
+          shelfSpecialBucket = bId;
+          isInlineRenamingIssue = false;
+          if (bId === "MAIN") {
+            shelfCategoryFilter = "ALL";
+            if (shelfSidebarDim === "issue") {
+              shelfIssueFilter = "ALL";
+              if (el.shelfIssueSelect) el.shelfIssueSelect.value = "ALL";
+            }
+            if (shelfStatusFilter === "starred" || shelfStatusFilter === "archived") {
+              shelfStatusFilter = "ALL";
+              if (el.shelfStatusSelect) el.shelfStatusSelect.value = "ALL";
+            }
+          } else if (bId === "STARRED") {
+            if (shelfStatusFilter === "archived") {
+              shelfStatusFilter = "ALL";
+              if (el.shelfStatusSelect) el.shelfStatusSelect.value = "ALL";
+            }
+          } else if (bId === "ARCHIVED") {
+            if (shelfStatusFilter === "starred") {
+              shelfStatusFilter = "ALL";
+              if (el.shelfStatusSelect) el.shelfStatusSelect.value = "ALL";
+            }
+          }
+          renderArticleShelf();
+        });
+      });
+
       el.shelfCategoryList.querySelectorAll("[data-cat-id]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          shelfCategoryFilter = btn.getAttribute("data-cat-id");
+          const pickedCat = btn.getAttribute("data-cat-id");
+          shelfCategoryFilter = shelfCategoryFilter === pickedCat ? "ALL" : pickedCat;
+          renderArticleShelf();
+        });
+      });
+
+      el.shelfCategoryList.querySelectorAll("[data-issue-nav]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pickedIss = btn.getAttribute("data-issue-nav") || "ALL";
+          isInlineRenamingIssue = false;
+          shelfIssueFilter = shelfIssueFilter === pickedIss ? "ALL" : pickedIss;
+          if (el.shelfIssueSelect) el.shelfIssueSelect.value = shelfIssueFilter;
           renderArticleShelf();
         });
       });
@@ -1179,15 +1621,18 @@
       if (shelfSortOrder === "long_first") {
         return (b._wordCount || 0) - (a._wordCount || 0);
       }
-      // recent
       return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
     });
 
     lastFilteredArticleIds = finalArticles.map((a) => a.id);
+    if (shelfFocusedId && !lastFilteredArticleIds.includes(shelfFocusedId)) {
+      shelfFocusedId = "";
+    }
 
-    // 4. Stats Bar
-    const totalDone = articles.filter((a) => a.studyStatus === "done").length;
+    // 4. Stats Bar & Whole-Issue Quick Actions
+    const totalDone = activeMainArticles.filter((a) => a.studyStatus === "done").length;
     const hasFilter =
+      shelfSpecialBucket !== "MAIN" ||
       shelfCategoryFilter !== "ALL" ||
       shelfLangFilter !== "ALL" ||
       shelfDifficultyFilter !== "ALL" ||
@@ -1203,32 +1648,105 @@
           : shelfDifficultyFilter !== "ALL"
           ? getDifficultyMeta(shelfDifficultyFilter).shortLabel
           : "";
+      const bucketLabel = viewingArchived ? "📥 归档箱 · " : viewingStarred ? "⭐ 重点精读 · " : "";
+      const totalEstMins = finalArticles.reduce((acc, a) => acc + (a._estMinutes || 1), 0);
       el.shelfStatsSummary.innerHTML =
-        `共 <strong>${finalArticles.length}</strong>${hasFilter ? ` / ${articles.length}` : ""} 篇` +
-        ` <span class="muted-small">· ${orderedCats.length} 个栏目 · 已精读 ${totalDone} 篇</span>` +
+        `${bucketLabel}共 <strong>${finalArticles.length}</strong>${
+          hasFilter ? ` / ${activeMainArticles.length}` : ""
+        } 篇` +
+        ` <span class="muted-small">· 约 ${totalEstMins} 分钟 · 已精读 ${totalDone} 篇</span>` +
         (langMeta ? ` · <strong>${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</strong>` : "") +
         (diffFilterLabel ? ` · <strong>${escapeHtml(diffFilterLabel)}</strong>` : "") +
+        (shelfIssueFilter !== "ALL" ? ` · <strong>${escapeHtml(shelfIssueFilter)}</strong>` : "") +
         (shelfCategoryFilter !== "ALL" ? ` · <strong>${escapeHtml(shelfCategoryFilter)}</strong>` : "") +
         (qLower ? ` · 搜寻 <strong>"${escapeHtml(shelfSearchQuery.trim())}"</strong>` : "");
     }
+
+    if (el.issueQuickActions) {
+      const showIssueOps = shelfIssueFilter !== "ALL";
+      el.issueQuickActions.classList.toggle("hidden", !showIssueOps);
+      if (showIssueOps) {
+        if (isInlineRenamingIssue) {
+          el.issueQuickActions.innerHTML = `
+            <span class="inline-rename-bar">
+              <input type="text" id="inlineIssueRenameInput" class="inline-rename-input" value="${escapeHtml(
+                shelfIssueFilter
+              )}" placeholder="输入新刊期或合集名称" />
+              <button type="button" id="btnConfirmIssueRename" class="btn btn-primary btn-sm">保存</button>
+              <button type="button" id="btnCancelIssueRename" class="btn btn-ghost btn-sm">取消</button>
+            </span>
+          `;
+          const renInput = document.getElementById("inlineIssueRenameInput");
+          const doSaveRename = async () => {
+            const nextName = String(renInput?.value || "").trim();
+            const oldName = shelfIssueFilter;
+            isInlineRenamingIssue = false;
+            if (!nextName || nextName === oldName) {
+              restoreIssueQuickActionsDom();
+              renderArticleShelf();
+              return;
+            }
+            const targetIds = articles.filter((a) => a.issueTitle === oldName).map((a) => a.id);
+            restoreIssueQuickActionsDom();
+            shelfIssueFilter = nextName;
+            await batchPatchArticles(targetIds, { issueTitle: nextName });
+            showToast(`✅ 已将刊期重命名为「${nextName}」（共 ${targetIds.length} 篇）`);
+          };
+          document.getElementById("btnConfirmIssueRename")?.addEventListener("click", doSaveRename);
+          document.getElementById("btnCancelIssueRename")?.addEventListener("click", () => {
+            isInlineRenamingIssue = false;
+            restoreIssueQuickActionsDom();
+            renderArticleShelf();
+          });
+          renInput?.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              doSaveRename();
+            } else if (ev.key === "Escape") {
+              ev.preventDefault();
+              ev.stopPropagation();
+              isInlineRenamingIssue = false;
+              restoreIssueQuickActionsDom();
+              renderArticleShelf();
+            }
+          });
+          requestAnimationFrame(() => {
+            renInput?.focus();
+            renInput?.select();
+          });
+        } else {
+          restoreIssueQuickActionsDom();
+          if (el.btnArchiveIssue) {
+            el.btnArchiveIssue.textContent = viewingArchived ? "↺ 整期移回主书架" : "📥 整期归档";
+          }
+        }
+      }
+    }
+
     if (el.btnResetFilters) {
       el.btnResetFilters.classList.toggle("hidden", !hasFilter);
     }
+
+    syncBatchActionBarUI();
 
     // 4b. Continue-Reading Top Strip (P2-7)
     if (el.continueReadingBar) {
       const lastOpenedId = localStorage.getItem(LAST_OPENED_ART_KEY) || "";
       const isInProgress = (a) =>
-        a && a.studyStatus !== "done" && ((a.progressPct || 0) > 0 || (a.lastSentenceIdx || 0) > 0);
+        a &&
+        !a.archived &&
+        a.studyStatus !== "done" &&
+        ((a.progressPct || 0) > 0 || (a.lastSentenceIdx || 0) > 0);
       let resumeCandidate = lastOpenedId ? articles.find((a) => a.id === lastOpenedId && isInProgress(a)) : null;
       if (!resumeCandidate) {
-        resumeCandidate = articles
-          .filter(isInProgress)
-          .slice()
-          .sort((a, b) => (b.progressPct || 0) - (a.progressPct || 0))[0] || null;
+        resumeCandidate =
+          articles
+            .filter(isInProgress)
+            .slice()
+            .sort((a, b) => (b.progressPct || 0) - (a.progressPct || 0))[0] || null;
       }
 
-      if (resumeCandidate && !qLower && resumeCandidate.id !== dismissedContinueId) {
+      if (resumeCandidate && !qLower && !viewingArchived && resumeCandidate.id !== dismissedContinueId) {
         const sentPos = Math.min(resumeCandidate._sentCount || 1, (resumeCandidate.lastSentenceIdx || 0) + 1);
         const totalSents = resumeCandidate._sentCount || 1;
         const pct = resumeCandidate.progressPct || Math.max(2, Math.round((sentPos / totalSents) * 100));
@@ -1260,22 +1778,26 @@
       }
     }
 
-    // 5. Render Cards (Grouped by Category or Flat Grid)
+    // 5. Render Shelf Content (Grouped / Flat Grid / High-Density Compact List)
     if (!el.shelfCardsContainer) return;
     if (finalArticles.length === 0) {
-      el.shelfCardsContainer.innerHTML = `
-        <div class="chat-empty">
-          🔎 没有找到符合当前筛选条件的文章。<br/><br/>
-          试试清空搜寻词或点击右上角「重置全部筛选条件」。
-        </div>
-      `;
+      const emptyHint = viewingArchived
+        ? "📥 归档箱目前是空的。不打算精读的文章可按 <kbd>E</kbd> 或点「📥」归档到这里，保持主书架清爽。"
+        : viewingStarred
+        ? "⭐ 重点精读队列为空。在任意文章上点击「☆」或按快捷键 <kbd>S</kbd> 即可加入重点精读。"
+        : "🔎 没有找到符合当前筛选条件的文章。<br/><br/>试试清空搜寻词或点击上方「重置筛选」。";
+      el.shelfCardsContainer.innerHTML = `<div class="chat-empty">${emptyHint}</div>`;
       return;
     }
+
+    const showCheckboxesOnCards = isBatchMode || selectedShelfIds.size > 0;
 
     function renderCardHtml(art) {
       const isCurrent = currentArticle && currentArticle.id === art.id;
       const isDone = art.studyStatus === "done";
-      const noteTurns = art._isSummary ? art._noteCount || 0 : Math.floor((art.chatHistory?.length || 0) / 2);
+      const isSelected = selectedShelfIds.has(art.id);
+      const isFocused = shelfFocusedId === art.id;
+      const noteTurns = art._noteCount || 0;
       const matchBadge = matchZones.get(art.id);
       const vocabTagFallback = art._isSummary
         ? (art.vocabWords || []).slice(0, 2)
@@ -1306,9 +1828,25 @@
         ? `<div class="shelf-card-subtitle">${escapeHtml(art.subtitle)}</div>`
         : "";
       return `
-        <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""}" data-card-id="${escapeHtml(art.id)}">
+        <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""} ${
+        isSelected ? "is-selected" : ""
+      } ${isFocused ? "shelf-focused" : ""}" data-card-id="${escapeHtml(art.id)}">
           <div class="shelf-card-top">
-            <span class="card-kicker" title="${escapeHtml(kickerText)}">${escapeHtml(kickerText)}</span>
+            <div style="display:inline-flex;align-items:center;gap:5px;min-width:0;">
+              ${
+                showCheckboxesOnCards
+                  ? `<input type="checkbox" class="card-select-chk" data-select-art="${escapeHtml(art.id)}" ${
+                      isSelected ? "checked" : ""
+                    } title="勾选批量操作（Shift+点击连选）" />`
+                  : ""
+              }
+              <button type="button" class="star-toggle-btn ${art.starred ? "is-starred" : ""}" data-star-art="${escapeHtml(
+        art.id
+      )}" title="${art.starred ? "取消重点精读 (S)" : "加入重点精读 (S)"}">${art.starred ? "★" : "☆"}</button>
+              <span class="card-kicker" title="${escapeHtml(
+                `${art.issueTitle || ""} · ${kickerText}`
+              )}">${escapeHtml(kickerText)}</span>
+            </div>
             <div class="card-top-right">
               ${matchBadge ? `<span class="badge-match">${escapeHtml(matchBadge)}</span>` : ""}
               ${diffBadgeHtml}
@@ -1327,18 +1865,24 @@
           }
           ${progressRowHtml}
           <div class="shelf-card-footer">
-            <span class="shelf-card-meta">${art._sentCount} 句 · ${escapeHtml(art._lengthLabel || `~${art._wordCount} 词`)}${
-        noteTurns > 0 ? ` · 💬 ${noteTurns}` : ""
-      }</span>
+            <span class="shelf-card-meta">${art._sentCount} 句 · ${escapeHtml(
+        art._lengthLabel || `~${art._wordCount} 词`
+      )} · ~${art._estMinutes}m${noteTurns > 0 ? ` · 💬 ${noteTurns}` : ""}</span>
             <div class="shelf-card-actions">
               <div class="card-hover-actions">
+                <button class="icon-action-btn" data-peek-art="${escapeHtml(
+                  art.id
+                )}" title="1秒速览导读与开篇双语 (Space)">👁</button>
+                <button class="icon-action-btn" data-archive-art="${escapeHtml(art.id)}" title="${
+        art.archived ? "移回主书架 (E)" : "归档跳过 (E)"
+      }">${art.archived ? "↺" : "📥"}</button>
                 <button class="icon-action-btn ${inQueue ? "in-queue" : ""}" data-queue-art="${escapeHtml(art.id)}" title="${
         inQueue ? "移出连播队列" : "加入连续听读队列"
       }">${inQueue ? "📻✓" : "📻"}</button>
-                <button class="icon-action-btn" data-edit-cat="${escapeHtml(art.id)}" title="修改分类、语种与难度">🏷️</button>
+                <button class="icon-action-btn" data-edit-cat="${escapeHtml(art.id)}" title="修改标题、刊期、分类与难度">🏷️</button>
                 <button class="icon-action-btn" data-toggle-done="${escapeHtml(art.id)}" title="${
         isDone ? "恢复为未读" : "标记为已精读"
-      }">${isDone ? "↺" : "✓"}</button>
+      }">${isDone ? "✓✓" : "✓"}</button>
                 <button class="icon-action-btn" data-del-art="${escapeHtml(art.id)}" title="从书架删除">🗑</button>
               </div>
               <button class="btn btn-primary btn-sm" data-open-read="${escapeHtml(art.id)}">${readBtnLabel}</button>
@@ -1348,7 +1892,119 @@
       `;
     }
 
-    if (shelfLayoutMode === "grouped" && shelfCategoryFilter === "ALL") {
+    function renderListRowHtml(art) {
+      const isCurrent = currentArticle && currentArticle.id === art.id;
+      const isDone = art.studyStatus === "done";
+      const isSelected = selectedShelfIds.has(art.id);
+      const isFocused = shelfFocusedId === art.id;
+      const matchBadge = matchZones.get(art.id);
+      const langMeta = getLanguageMeta(art.lang);
+      const diffMeta = getDifficultyMeta(art.difficulty);
+      const diffColHtml = diffMeta.level
+        ? `<span class="badge-diff ${diffMeta.cls}" title="${escapeHtml(diffMeta.fullLabel)}">${escapeHtml(
+            diffMeta.stars
+          )}</span>`
+        : `<button class="badge-diff-btn" data-ai-rate="${escapeHtml(art.id)}" title="AI 评级">✨ 评级</button>`;
+      const dispPct = isDone ? 100 : art.progressPct || 0;
+      const subDigest = art.summary_zh || art.subtitle || "";
+      const catLabel = `${art.category}${art.pageRange ? ` · ${art.pageRange}` : ""}`;
+      return `
+        <div class="shelf-list-row ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""} ${
+        isSelected ? "is-selected" : ""
+      } ${isFocused ? "shelf-focused" : ""}" data-card-id="${escapeHtml(art.id)}">
+          <div>
+            <input type="checkbox" class="card-select-chk" data-select-art="${escapeHtml(art.id)}" ${
+        isSelected ? "checked" : ""
+      } title="勾选批量操作（Shift+点击连选）" />
+          </div>
+          <div>
+            <button type="button" class="star-toggle-btn ${art.starred ? "is-starred" : ""}" data-star-art="${escapeHtml(
+        art.id
+      )}" title="${art.starred ? "取消重点精读 (S)" : "加入重点精读 (S)"}">${art.starred ? "★" : "☆"}</button>
+          </div>
+          <div class="list-col-title-wrap">
+            <span class="badge-lang" title="${escapeHtml(langMeta.label)}">${escapeHtml(langMeta.flag)}</span>
+            <span class="list-col-title" data-open-read="${escapeHtml(art.id)}" title="${escapeHtml(art.title)}">${escapeHtml(
+        art.title
+      )}</span>
+            ${matchBadge ? `<span class="badge-match">${escapeHtml(matchBadge)}</span>` : ""}
+            ${subDigest ? `<span class="list-col-sub">${escapeHtml(subDigest)}</span>` : ""}
+          </div>
+          <div class="list-col-cat" title="${escapeHtml(`${art.issueTitle} · ${catLabel}`)}">${escapeHtml(catLabel)}</div>
+          <div>${diffColHtml}</div>
+          <div class="list-col-len">${escapeHtml(art._lengthLabel || `~${art._wordCount}词`)} · ~${art._estMinutes}m</div>
+          <div class="list-col-prog">
+            <div class="list-mini-track"><div class="list-mini-fill" style="width:${dispPct}%"></div></div>
+            <span>${isDone ? "✓ 已读" : dispPct > 0 ? `${dispPct}%` : "未读"}</span>
+          </div>
+          <div class="list-col-actions">
+            <button class="icon-action-btn" data-peek-art="${escapeHtml(art.id)}" title="1秒速览 (Space)">👁</button>
+            <button class="icon-action-btn" data-archive-art="${escapeHtml(art.id)}" title="${
+        art.archived ? "移回主书架 (E)" : "归档跳过 (E)"
+      }">${art.archived ? "↺" : "📥"}</button>
+            <button class="icon-action-btn" data-edit-cat="${escapeHtml(art.id)}" title="编辑元数据">🏷️</button>
+            <button class="icon-action-btn" data-del-art="${escapeHtml(art.id)}" title="删除">🗑</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (shelfLayoutMode === "list") {
+      const allVisSelected =
+        finalArticles.length > 0 && finalArticles.every((a) => selectedShelfIds.has(a.id));
+      el.shelfCardsContainer.innerHTML = `
+        <div class="shelf-list-wrap">
+          <div class="shelf-list-head">
+            <div><input type="checkbox" id="chkListSelectAll" class="card-select-chk" ${
+              allVisSelected ? "checked" : ""
+            } title="全选/清空当前列表" /></div>
+            <div>重点</div>
+            <div>标题与中文导读摘要（空格键速览 · 回车键精读）</div>
+            <div>栏目 · 页码</div>
+            <div>难度星级</div>
+            <div class="list-col-len">篇幅 · 耗时</div>
+            <div class="list-col-prog">学习进度</div>
+            <div style="text-align:right;">快捷操作</div>
+          </div>
+          ${finalArticles.map(renderListRowHtml).join("")}
+        </div>
+      `;
+      document.getElementById("chkListSelectAll")?.addEventListener("change", (ev) => {
+        const checked = Boolean(ev.target.checked);
+        if (checked) {
+          finalArticles.forEach((a) => selectedShelfIds.add(a.id));
+          isBatchMode = true;
+        } else {
+          finalArticles.forEach((a) => selectedShelfIds.delete(a.id));
+        }
+        renderArticleShelf();
+      });
+    } else if (shelfLayoutMode === "grouped" && shelfSidebarDim === "issue" && shelfIssueFilter === "ALL") {
+      const groupsMap = new Map();
+      for (const art of finalArticles) {
+        const iss = art.issueTitle || "未命名来源";
+        if (!groupsMap.has(iss)) groupsMap.set(iss, []);
+        groupsMap.get(iss).push(art);
+      }
+      el.shelfCardsContainer.innerHTML = Array.from(groupsMap.keys())
+        .map((iss) => {
+          const list = groupsMap.get(iss);
+          const doneCnt = list.filter((a) => a.studyStatus === "done").length;
+          return `
+            <div class="shelf-category-group">
+              <div class="shelf-group-header">
+                <span class="shelf-group-redbar"></span>
+                <span class="shelf-group-title">${escapeHtml(iss)}</span>
+                <span class="shelf-group-count">${list.length} 篇文章 · 已精读 ${doneCnt} 篇</span>
+              </div>
+              <div class="shelf-cards-grid">
+                ${list.map(renderCardHtml).join("")}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    } else if (shelfLayoutMode === "grouped" && shelfCategoryFilter === "ALL") {
       const groupsMap = new Map();
       for (const art of finalArticles) {
         if (!groupsMap.has(art.category)) groupsMap.set(art.category, []);
@@ -1384,10 +2040,67 @@
       `;
     }
 
-    // Bind Card Interactions
+    // Bind Card & List Row Interactions
+    el.shelfCardsContainer.querySelectorAll("[data-card-id]").forEach((cardEl) => {
+      cardEl.addEventListener("click", (ev) => {
+        const id = cardEl.getAttribute("data-card-id");
+        if (!id) return;
+        shelfFocusedId = id;
+        if (
+          ev.target.closest("button") ||
+          ev.target.closest("input") ||
+          ev.target.closest("[data-open-read]") ||
+          ev.target.closest("[data-filter-tag]")
+        ) {
+          return;
+        }
+        if (ev.shiftKey || isBatchMode) {
+          ev.preventDefault();
+          toggleShelfSelection(id, Boolean(ev.shiftKey));
+        } else {
+          el.shelfCardsContainer.querySelectorAll(".shelf-focused").forEach((n) => n.classList.remove("shelf-focused"));
+          cardEl.classList.add("shelf-focused");
+        }
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-select-art]").forEach((chk) => {
+      chk.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const id = chk.getAttribute("data-select-art");
+        toggleShelfSelection(id, Boolean(ev.shiftKey));
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-star-art]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleShelfArticleStar(btn.getAttribute("data-star-art"));
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-peek-art]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openQuickPeekModal(btn.getAttribute("data-peek-art"));
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-archive-art]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        archiveShelfArticleAndAdvance(btn.getAttribute("data-archive-art"), false);
+      });
+    });
+
     el.shelfCardsContainer.querySelectorAll("[data-open-read]").forEach((node) => {
-      node.addEventListener("click", () => {
+      node.addEventListener("click", (ev) => {
         const id = node.getAttribute("data-open-read");
+        if (ev.shiftKey) {
+          ev.preventDefault();
+          toggleShelfSelection(id, true);
+          return;
+        }
         selectArticle(id, true);
       });
     });
@@ -1410,12 +2123,10 @@
     el.shelfCardsContainer.querySelectorAll("[data-toggle-done]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-toggle-done");
-        const art = await ensureFullArticleLoaded(id);
+        const art = articles.find((a) => a.id === id);
         if (!art) return;
-        art.studyStatus = art.studyStatus === "done" ? "unread" : "done";
-        await saveArticleToDisk(art);
-        if (currentArticle && currentArticle.id === art.id) updateReaderDoneButton();
-        renderArticleShelf();
+        const nextStatus = art.studyStatus === "done" ? "unread" : "done";
+        await batchPatchArticles([id], { studyStatus: nextStatus });
       });
     });
 
@@ -1438,7 +2149,524 @@
     });
   }
 
+  function restoreIssueQuickActionsDom() {
+    if (!el.issueQuickActions) return;
+    if (el.issueQuickActions.querySelector("#btnRenameIssue")) return;
+    el.issueQuickActions.innerHTML = `
+      <button type="button" id="btnRenameIssue" class="btn-mini" title="统一重命名当前刊期/合集名称">✏️ 改刊期名</button>
+      <button type="button" id="btnArchiveIssue" class="btn-mini" title="将当前刊期全部文章移入归档箱">📥 整期归档</button>
+    `;
+    el.btnRenameIssue = document.getElementById("btnRenameIssue");
+    el.btnArchiveIssue = document.getElementById("btnArchiveIssue");
+    bindIssueQuickActionButtons();
+  }
+
+  function bindIssueQuickActionButtons() {
+    if (el.btnRenameIssue && !el.btnRenameIssue._bound) {
+      el.btnRenameIssue._bound = true;
+      el.btnRenameIssue.addEventListener("click", () => {
+        if (shelfIssueFilter === "ALL") return;
+        isInlineRenamingIssue = true;
+        renderArticleShelf();
+      });
+    }
+    if (el.btnArchiveIssue && !el.btnArchiveIssue._bound) {
+      el.btnArchiveIssue._bound = true;
+      el.btnArchiveIssue.addEventListener("click", async () => {
+        if (shelfIssueFilter === "ALL") return;
+        const targetIssue = shelfIssueFilter;
+        const viewingArch = isViewingArchivedBucket();
+        const nextArch = !viewingArch;
+        const targetIds = articles
+          .filter((a) => a.issueTitle === targetIssue && Boolean(a.archived) === viewingArch)
+          .map((a) => a.id);
+        if (targetIds.length === 0) return;
+        shelfIssueFilter = "ALL";
+        if (el.shelfIssueSelect) el.shelfIssueSelect.value = "ALL";
+        await batchPatchArticles(targetIds, { archived: nextArch });
+        showToast(
+          nextArch
+            ? `📥 已将「${targetIssue}」整期 ${targetIds.length} 篇文章移入归档箱`
+            : `↺ 已将「${targetIssue}」整期 ${targetIds.length} 篇文章移回主书架`,
+          5500,
+          {
+            label: "↩ 撤销",
+            onAction: async () => {
+              shelfIssueFilter = targetIssue;
+              await batchPatchArticles(targetIds, { archived: viewingArch });
+            },
+          }
+        );
+      });
+    }
+  }
+
+  // 1-Second Spacebar Quick Peek & Rapid Triage Modal
+  function populateQuickPeekContent(articleId) {
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return;
+    const langMeta = getLanguageMeta(art.lang);
+    const diffMeta = getDifficultyMeta(art.difficulty);
+    if (el.qpKicker) {
+      el.qpKicker.textContent = `${art.issueTitle || "未命名来源"} · ${art.category}${
+        art.pageRange ? ` · ${art.pageRange}` : ""
+      }`;
+    }
+    if (el.qpBadges) {
+      el.qpBadges.innerHTML =
+        `<span class="badge-lang">${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</span>` +
+        (diffMeta.level ? `<span class="badge-diff ${diffMeta.cls}">${escapeHtml(diffMeta.fullLabel)}</span>` : "") +
+        `<span class="muted-small">${art._sentCount} 句 · ${escapeHtml(
+          art._lengthLabel || `~${art._wordCount} 词`
+        )} · 约 ${art._estMinutes} 分钟</span>`;
+    }
+    if (el.qpTitle) el.qpTitle.textContent = art.title || "";
+    if (el.qpSubtitle) {
+      el.qpSubtitle.textContent = art.subtitle || "";
+      el.qpSubtitle.classList.toggle("hidden", !art.subtitle);
+    }
+    if (el.qpSummaryBox) {
+      if (art.summary_zh) {
+        el.qpSummaryBox.innerHTML = `<div class="ed-summary-title">📖 中文核心导读</div><div>${escapeHtml(
+          art.summary_zh
+        )}</div>`;
+        el.qpSummaryBox.classList.remove("hidden");
+      } else {
+        el.qpSummaryBox.classList.add("hidden");
+      }
+    }
+    const vocabItems =
+      Array.isArray(art.vocabulary) && art.vocabulary.length > 0
+        ? art.vocabulary.slice(0, 6).map((v) => `${v.word}${v.meaning_zh ? ` (${v.meaning_zh})` : ""}`)
+        : (art.vocabWords || []).slice(0, 6);
+    if (el.qpVocabRow) {
+      if (vocabItems.length > 0) {
+        el.qpVocabRow.innerHTML =
+          `<span class="muted-small">📌 核心表达：</span>` +
+          vocabItems.map((w) => `<span class="shelf-tag">${escapeHtml(w)}</span>`).join("");
+        el.qpVocabRow.classList.remove("hidden");
+      } else {
+        el.qpVocabRow.classList.add("hidden");
+      }
+    }
+    if (el.qpFirstEn) {
+      el.qpFirstEn.textContent = art.firstPreviewEn || "正在加载开篇原文预览…";
+    }
+    if (el.qpFirstZh) {
+      el.qpFirstZh.textContent = art.firstPreviewZh || "";
+      el.qpFirstZh.classList.toggle("hidden", !art.firstPreviewZh);
+    }
+    if (el.btnQpStar) {
+      el.btnQpStar.textContent = art.starred ? "★ 已标重点 (S)" : "⭐ 重点精读 (S)";
+      el.btnQpStar.classList.toggle("active", Boolean(art.starred));
+    }
+    if (el.btnQpArchive) {
+      el.btnQpArchive.textContent = art.archived ? "↺ 移回主书架 (E)" : "📥 归档跳过 (E)";
+    }
+    const pos = lastFilteredArticleIds.indexOf(art.id);
+    if (el.btnQpPrev) el.btnQpPrev.disabled = pos <= 0;
+    if (el.btnQpNext) el.btnQpNext.disabled = pos < 0 || pos >= lastFilteredArticleIds.length - 1;
+  }
+
+  function openQuickPeekModal(articleId) {
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return;
+    quickPeekArticleId = art.id;
+    shelfFocusedId = art.id;
+    populateQuickPeekContent(art.id);
+    openModal("quickPeekModal");
+    if (art._isSummary && !art.firstPreviewEn) {
+      ensureFullArticleLoaded(art.id).then((loaded) => {
+        if (loaded && quickPeekArticleId === art.id) {
+          populateQuickPeekContent(art.id);
+        }
+      });
+    }
+  }
+
+  function getEffectiveShelfTargetId() {
+    if (shelfFocusedId && lastFilteredArticleIds.includes(shelfFocusedId)) return shelfFocusedId;
+    if (currentArticle && lastFilteredArticleIds.includes(currentArticle.id)) return currentArticle.id;
+    return lastFilteredArticleIds[0] || "";
+  }
+
+  function stepShelfFocus(delta, syncQuickPeek = false) {
+    if (!lastFilteredArticleIds.length) return;
+    const curId = syncQuickPeek && quickPeekArticleId ? quickPeekArticleId : shelfFocusedId;
+    const curIdx = curId ? lastFilteredArticleIds.indexOf(curId) : -1;
+    const nextIdx =
+      curIdx < 0
+        ? 0
+        : Math.max(0, Math.min(lastFilteredArticleIds.length - 1, curIdx + delta));
+    const nextId = lastFilteredArticleIds[nextIdx];
+    if (!nextId) return;
+    shelfFocusedId = nextId;
+
+    el.shelfCardsContainer?.querySelectorAll(".shelf-focused").forEach((n) => n.classList.remove("shelf-focused"));
+    const targetNode = el.shelfCardsContainer?.querySelector(`[data-card-id="${CSS.escape(nextId)}"]`);
+    if (targetNode) {
+      targetNode.classList.add("shelf-focused");
+      targetNode.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+    if (syncQuickPeek) {
+      openQuickPeekModal(nextId);
+    }
+  }
+
+  // Batch Metadata Editor, Cross-Page Article Merge, Batch AI Rating, Anthology Export & Undoable Batch Delete
+  function openBatchEditModal() {
+    if (selectedShelfIds.size === 0) return;
+    populateExistingIssuesDatalist();
+    if (el.batchEditModalTitle) {
+      el.batchEditModalTitle.textContent = `🏷️ 批量整理所选 ${selectedShelfIds.size} 篇文章`;
+    }
+    if (el.selectBatchCategory) {
+      el.selectBatchCategory.innerHTML =
+        `<option value="">— 不修改各篇原有栏目分类 —</option>` +
+        CANONICAL_CATEGORIES.map(
+          (c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.id)} · ${escapeHtml(c.zh)}</option>`
+        ).join("");
+      el.selectBatchCategory.value = "";
+    }
+    if (el.inputBatchCustomCategory) el.inputBatchCustomCategory.value = "";
+    if (el.inputBatchIssueTitle) el.inputBatchIssueTitle.value = "";
+    if (el.inputBatchAddTags) el.inputBatchAddTags.value = "";
+    if (el.inputBatchRemoveTags) el.inputBatchRemoveTags.value = "";
+    openModal("batchEditModal");
+  }
+
+  async function mergeSelectedArticles() {
+    if (selectedShelfIds.size < 2) {
+      showToast("请至少勾选 2 篇需要合并的跨页文章");
+      return;
+    }
+    const ids = Array.from(selectedShelfIds);
+    if (el.btnBatchMerge) {
+      el.btnBatchMerge.disabled = true;
+      el.btnBatchMerge.textContent = "⏳ 正在合并…";
+    }
+    try {
+      const hydrated = (await Promise.all(ids.map((id) => ensureFullArticleLoaded(id)))).filter(Boolean);
+      if (hydrated.length < 2) throw new Error("未能读取所选文章完整正文");
+
+      hydrated.sort((a, b) => {
+        const pa = Number.isFinite(a.pageNumber) ? a.pageNumber : 999;
+        const pb = Number.isFinite(b.pageNumber) ? b.pageNumber : 999;
+        if (pa !== pb) return pa - pb;
+        return lastFilteredArticleIds.indexOf(a.id) - lastFilteredArticleIds.indexOf(b.id);
+      });
+
+      const primary = hydrated[0];
+      const absorbed = hydrated.slice(1);
+      const countSentences = (paras) =>
+        (paras || []).reduce((acc, p) => acc + ((p && Array.isArray(p.sentences) ? p.sentences.length : 0)), 0);
+
+      let cumSentences = countSentences(primary.paragraphs);
+      if (!primary.annotations || typeof primary.annotations !== "object") primary.annotations = {};
+      if (!Array.isArray(primary.chatHistory)) primary.chatHistory = [];
+      if (!Array.isArray(primary.vocabulary)) primary.vocabulary = [];
+      if (!Array.isArray(primary.tags)) primary.tags = [];
+
+      const seenTags = new Set(primary.tags.map((t) => String(t).toLowerCase()));
+      const seenVocab = new Set(primary.vocabulary.map((v) => String(v?.word || "").toLowerCase()).filter(Boolean));
+      const pageNums = [];
+      const pageLabels = [];
+      for (const item of hydrated) {
+        if (Number.isFinite(item.pageNumber) && item.pageNumber < 999) pageNums.push(item.pageNumber);
+        const matches = String(item.pageRange || "").match(/\d+/g);
+        if (matches) {
+          matches.forEach((m) => pageNums.push(parseInt(m, 10)));
+        } else if (item.pageRange) {
+          pageLabels.push(item.pageRange);
+        }
+      }
+
+      for (const sec of absorbed) {
+        const secParas = Array.isArray(sec.paragraphs) ? structuredClone(sec.paragraphs) : [];
+        const secSentCount = countSentences(secParas);
+        primary.paragraphs = (primary.paragraphs || []).concat(secParas);
+
+        for (const [k, annVal] of Object.entries(sec.annotations || {})) {
+          const oldIdx = parseInt(k, 10);
+          if (!Number.isNaN(oldIdx) && annVal) {
+            primary.annotations[String(oldIdx + cumSentences)] = structuredClone(annVal);
+          }
+        }
+        for (const turn of sec.chatHistory || []) {
+          const cloned = structuredClone(turn);
+          if (Number.isInteger(cloned.anchorSentenceIdx)) {
+            cloned.anchorSentenceIdx += cumSentences;
+          }
+          for (const strKey of ["content", "text", "anchorLabel"]) {
+            if (typeof cloned[strKey] === "string") {
+              cloned[strKey] = cloned[strKey].replace(
+                /#(\d+)/g,
+                (_, n) => `#${parseInt(n, 10) + cumSentences}`
+              );
+            }
+          }
+          primary.chatHistory.push(cloned);
+        }
+        for (const t of sec.tags || []) {
+          const clean = String(t || "").trim();
+          if (clean && !seenTags.has(clean.toLowerCase())) {
+            seenTags.add(clean.toLowerCase());
+            primary.tags.push(clean);
+          }
+        }
+        for (const v of sec.vocabulary || []) {
+          const wKey = String(v?.word || "").trim().toLowerCase();
+          if (wKey && !seenVocab.has(wKey)) {
+            seenVocab.add(wKey);
+            primary.vocabulary.push(structuredClone(v));
+          }
+        }
+        if (!primary.summary_zh && sec.summary_zh) {
+          primary.summary_zh = sec.summary_zh;
+        }
+        if (sec.starred) primary.starred = true;
+        cumSentences += secSentCount;
+      }
+
+      if (pageNums.length > 0) {
+        const minP = Math.min(...pageNums);
+        const maxP = Math.max(...pageNums);
+        primary.pageNumber = minP;
+        primary.pageRange = minP === maxP ? `p.${minP}` : `pp.${minP}-${maxP}`;
+      } else if (pageLabels.length > 0) {
+        primary.pageRange = Array.from(new Set(pageLabels)).join(" · ");
+      }
+
+      primary._isSummary = false;
+      normalizeArticleRecord(primary);
+      await saveArticleToDisk(primary);
+
+      const absorbedIds = absorbed.map((a) => a.id);
+      await fetch("/api/articles/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", ids: absorbedIds }),
+      });
+
+      const absorbedSet = new Set(absorbedIds);
+      articles = articles.filter((a) => !absorbedSet.has(a.id));
+      selectedShelfIds.clear();
+      isBatchMode = false;
+
+      if (currentArticle && (currentArticle.id === primary.id || absorbedSet.has(currentArticle.id))) {
+        await selectArticle(primary.id, activeView === "reader");
+      } else {
+        renderArticleShelf();
+      }
+      showToast(`🔗 已将 ${hydrated.length} 篇文章合并为完整长文《${primary.title}》（共 ${primary._sentCount} 句）`, 4800);
+    } catch (err) {
+      showToast("合并文章失败: " + err.message, 4500);
+    } finally {
+      if (el.btnBatchMerge) {
+        el.btnBatchMerge.textContent = "🔗 合并长文";
+        syncBatchActionBarUI();
+      }
+    }
+  }
+
+  async function batchAiRateSelected() {
+    if (!requireApiKeyOrOpenSettings()) return;
+    const ids = lastFilteredArticleIds.filter((id) => selectedShelfIds.has(id));
+    const targets = ids.length ? ids : Array.from(selectedShelfIds);
+    if (targets.length === 0) return;
+
+    const origText = el.btnBatchAiRate ? el.btnBatchAiRate.textContent : "✨ 批量评级";
+    let done = 0;
+    let succeeded = 0;
+    if (el.btnBatchAiRate) {
+      el.btnBatchAiRate.disabled = true;
+      el.btnBatchAiRate.textContent = `⏳ 评级中 (0/${targets.length})…`;
+    }
+
+    let nextIdx = 0;
+    const concurrency = Math.min(3, targets.length);
+    const worker = async () => {
+      while (true) {
+        const i = nextIdx++;
+        if (i >= targets.length) break;
+        const art = await ensureFullArticleLoaded(targets[i]);
+        if (art) {
+          try {
+            const res = await window.GeminiService.rateArticleDifficulty(art);
+            const lvl = normalizeDifficulty(res?.difficulty);
+            if (lvl) {
+              art.difficulty = lvl;
+              art.difficulty_reason = String(res?.difficulty_reason || "").trim();
+              normalizeArticleRecord(art);
+              await saveArticleToDisk(art);
+              succeeded++;
+            }
+          } catch {}
+        }
+        done++;
+        if (el.btnBatchAiRate) {
+          el.btnBatchAiRate.textContent = `⏳ 评级中 (${done}/${targets.length})…`;
+        }
+        renderArticleShelf();
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      showToast(`✨ 批量 AI 难度评级完成：成功更新 ${succeeded}/${targets.length} 篇`);
+    } finally {
+      if (el.btnBatchAiRate) {
+        el.btnBatchAiRate.textContent = origText;
+        syncBatchActionBarUI();
+      }
+    }
+  }
+
+  async function batchExportMarkdown() {
+    const orderedIds = lastFilteredArticleIds.filter((id) => selectedShelfIds.has(id));
+    const ids = orderedIds.length ? orderedIds : Array.from(selectedShelfIds);
+    if (ids.length === 0) return;
+
+    if (el.btnBatchExportMd) {
+      el.btnBatchExportMd.disabled = true;
+      el.btnBatchExportMd.textContent = "⏳ 正在生成…";
+    }
+    try {
+      const hydrated = (await Promise.all(ids.map((id) => ensureFullArticleLoaded(id)))).filter(Boolean);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const lines = [
+        `# AI Reading Companion · 双语精读合集讲义 (${hydrated.length} 篇)`,
+        `> 导出日期：${dateStr}`,
+        "",
+        "## 目录 (Table of Contents)",
+      ];
+      hydrated.forEach((art, idx) => {
+        lines.push(`${idx + 1}. **${art.title}** — *${art.category}${art.pageRange ? ` (${art.pageRange})` : ""}*`);
+      });
+      lines.push("", "---", "");
+
+      hydrated.forEach((art, aIdx) => {
+        const langMeta = getLanguageMeta(art.lang);
+        const diffMeta = getDifficultyMeta(art.difficulty);
+        lines.push(`# ${aIdx + 1}. ${art.title}`);
+        if (art.subtitle) lines.push(`> *${art.subtitle}*`);
+        lines.push("");
+        lines.push(`- **所属刊期**：${art.issueTitle || art.sourceFile || "Custom"}`);
+        lines.push(`- **栏目与页码**：${art.category}${art.pageRange ? ` · ${art.pageRange}` : ""}`);
+        lines.push(`- **语种与难度**：${langMeta.flag} ${langMeta.shortLabel}${diffMeta.level ? ` · ${diffMeta.fullLabel}` : ""}`);
+        lines.push("");
+        if (art.summary_zh) {
+          lines.push("### 中文导读");
+          lines.push(art.summary_zh, "");
+        }
+        lines.push("### 双语正文与批注");
+        let sCounter = 0;
+        const annotations = art.annotations || {};
+        for (const p of art.paragraphs || []) {
+          for (const s of p.sentences || []) {
+            const idx = sCounter++;
+            const ann = annotations[String(idx)] || {};
+            lines.push(`- **[#${idx + 1}]** ${s.en}`);
+            if (s.zh) lines.push(`  - 译：${s.zh}`);
+            if (ann.note) lines.push(`  - 📝 **批注**：${ann.note}`);
+          }
+          lines.push("");
+        }
+        if (Array.isArray(art.vocabulary) && art.vocabulary.length > 0) {
+          lines.push("### 核心地道表达");
+          lines.push("| 词汇 / 表达 | 语境释义 | 用法解析 |");
+          lines.push("|---|---|---|");
+          for (const v of art.vocabulary) {
+            const cols = [v.word, v.meaning_zh, v.economist_usage || "-"].map((c) =>
+              String(c || "").replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ")
+            );
+            lines.push(`| **${cols[0]}** | ${cols[1]} | ${cols[2]} |`);
+          }
+          lines.push("");
+        }
+        lines.push("---", "");
+      });
+
+      downloadBlobFile(`AI_Reader_Anthology_${dateStr}.md`, lines.join("\n"), "text/markdown;charset=utf-8");
+      showToast(`📤 已导出 ${hydrated.length} 篇文章的双语合集讲义 (.md)`);
+    } finally {
+      if (el.btnBatchExportMd) {
+        el.btnBatchExportMd.textContent = "📤 导出合集";
+        syncBatchActionBarUI();
+      }
+    }
+  }
+
+  function commitPendingBatchDeletion(keepalive = false) {
+    if (!pendingBatchDeletion) return;
+    const { removedItems, timerId, insertedFallbackDemo } = pendingBatchDeletion;
+    pendingBatchDeletion = null;
+    clearTimeout(timerId);
+    const ids = removedItems.map((it) => it.article.id);
+    fetch("/api/articles/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete", ids }),
+      keepalive,
+    }).catch(() => {});
+    if (insertedFallbackDemo && articles.length === 1 && articles[0].id === insertedFallbackDemo.id) {
+      saveArticleToDisk(insertedFallbackDemo);
+    }
+  }
+
+  function batchDeleteArticlesWithUndo(ids) {
+    const idSet = new Set((ids || []).filter(Boolean));
+    if (idSet.size === 0) return;
+    commitPendingArticleDeletion(false);
+    commitPendingBatchDeletion(false);
+
+    const removedItems = [];
+    for (let i = articles.length - 1; i >= 0; i--) {
+      if (idSet.has(articles[i].id)) {
+        removedItems.unshift({ article: articles[i], index: i });
+        articles.splice(i, 1);
+      }
+    }
+    if (removedItems.length === 0) return;
+
+    for (const id of idSet) selectedShelfIds.delete(id);
+    let insertedFallbackDemo = null;
+    if (articles.length === 0) {
+      insertedFallbackDemo = normalizeArticleRecord(structuredClone(window.SAMPLE_ECONOMIST_ARTICLE));
+      articles = [insertedFallbackDemo];
+    }
+    if (currentArticle && idSet.has(currentArticle.id)) {
+      selectArticle(articles[0].id, false);
+    }
+    renderArticleShelf();
+
+    const timerId = setTimeout(() => {
+      commitPendingBatchDeletion(false);
+    }, 5500);
+    pendingBatchDeletion = { removedItems, timerId, insertedFallbackDemo };
+
+    showToast(`🗑 已批量移出 ${removedItems.length} 篇文章`, 5500, {
+      label: "↩ 撤销",
+      onAction: () => {
+        if (!pendingBatchDeletion) return;
+        clearTimeout(pendingBatchDeletion.timerId);
+        if (insertedFallbackDemo) {
+          articles = articles.filter((a) => a.id !== insertedFallbackDemo.id);
+        }
+        for (const item of removedItems) {
+          const pos = Math.min(articles.length, Math.max(0, item.index));
+          articles.splice(pos, 0, item.article);
+          selectedShelfIds.add(item.article.id);
+        }
+        pendingBatchDeletion = null;
+        renderArticleShelf();
+        showToast(`已恢复全部 ${removedItems.length} 篇文章`, 2400);
+      },
+    });
+  }
+
   function commitPendingArticleDeletion(keepalive = false) {
+    commitPendingBatchDeletion(keepalive);
     if (!pendingArticleDeletion) return;
     const { article, timerId, insertedFallbackDemo } = pendingArticleDeletion;
     pendingArticleDeletion = null;
@@ -1457,6 +2685,7 @@
 
     const removedArt = articles[idx];
     articles.splice(idx, 1);
+    selectedShelfIds.delete(articleId);
 
     let insertedFallbackDemo = null;
     if (articles.length === 0) {
@@ -1497,7 +2726,11 @@
     const art = articles.find((a) => a.id === articleId);
     if (!art) return;
     editingCategoryArticleId = art.id;
-    el.catModalArticleTitle.textContent = `文章：《${art.title}》 (${art.pageRange || ""})`;
+    populateExistingIssuesDatalist();
+    el.catModalArticleTitle.textContent = `来源：${art.sourceFile || "Custom"}${art.pageRange ? ` · ${art.pageRange}` : ""}`;
+    if (el.inputEditTitle) el.inputEditTitle.value = art.title || "";
+    if (el.inputEditSubtitle) el.inputEditSubtitle.value = art.subtitle || "";
+    if (el.inputEditIssueTitle) el.inputEditIssueTitle.value = art.issueTitle || "";
     el.selectEditCategory.innerHTML = CANONICAL_CATEGORIES.map(
       (c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.id)} · ${escapeHtml(c.zh)}</option>`
     ).join("");
@@ -1996,6 +3229,7 @@
     clearSelectedPhrase();
 
     updateReaderDoneButton();
+    updateReaderMorePopoverActions();
     updatePdfOriginButtonVisibility();
     populateBrowserVoicePicker();
     renderCurrentArticleBody();
@@ -3825,12 +5059,41 @@
       .replace(/[\s\p{P}\p{S}]+/gu, "");
   }
 
+  function normalizeUrlKey(rawUrl) {
+    const raw = String(rawUrl || "").trim();
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      for (const k of Array.from(u.searchParams.keys())) {
+        if (/^(utm_|fbclid$|gclid$|ref$)/i.test(k)) {
+          u.searchParams.delete(k);
+        }
+      }
+      u.hash = "";
+      return `${u.hostname.toLowerCase()}${u.pathname.replace(/\/+$/, "")}${u.search}`;
+    } catch {
+      return raw.toLowerCase().replace(/#.*$/, "").replace(/\/+$/, "");
+    }
+  }
+
+  function findExistingDuplicateArticle({ sourceUrl = "", sourceFile = "", title = "" } = {}) {
+    const uKey = normalizeUrlKey(sourceUrl);
+    if (uKey) {
+      const byUrl = articles.find((a) => a.sourceUrl && normalizeUrlKey(a.sourceUrl) === uKey);
+      if (byUrl) return byUrl;
+    }
+    const tKey = normalizeTitleKey(title);
+    if (tKey && sourceFile) {
+      const bySrcAndTitle = articles.find(
+        (a) => String(a.sourceFile || "") === String(sourceFile) && normalizeTitleKey(a.title) === tKey
+      );
+      if (bySrcAndTitle) return bySrcAndTitle;
+    }
+    return null;
+  }
+
   function isDuplicateParsedArticle(sourceFile, title) {
-    const key = normalizeTitleKey(title);
-    if (!key) return false;
-    return articles.some(
-      (a) => String(a.sourceFile || "") === String(sourceFile || "") && normalizeTitleKey(a.title) === key
-    );
+    return Boolean(findExistingDuplicateArticle({ sourceFile, title }));
   }
 
   async function refreshLocalPdfsList() {
@@ -4598,6 +5861,17 @@
       rawUrl = "https://" + rawUrl;
     }
     const customTitle = String(el.urlTitleInput?.value || "").trim();
+    const preDup = findExistingDuplicateArticle({ sourceUrl: rawUrl });
+    if (preDup) {
+      if (preDup.archived) await batchPatchArticles([preDup.id], { archived: false });
+      if (el.urlImportInput) el.urlImportInput.value = "";
+      if (el.urlTitleInput) el.urlTitleInput.value = "";
+      if (el.urlImportStatus) el.urlImportStatus.textContent = "";
+      closeModal("importModal");
+      selectArticle(preDup.id, true);
+      showToast(`⚡ 该网页链接已在书架中，已直接打开《${preDup.title}》`);
+      return;
+    }
 
     if (el.btnStartUrlImport) el.btnStartUrlImport.disabled = true;
     if (el.urlImportStatus) el.urlImportStatus.textContent = "🌐 正在抓取网页并净化广告与导航栏…";
@@ -4611,6 +5885,22 @@
       const fetched = await fetchRes.json().catch(() => ({}));
       if (!fetchRes.ok || !fetched.ok || !fetched.text) {
         throw new Error(fetched.error || `抓取网页失败 (HTTP ${fetchRes.status})`);
+      }
+
+      const postFetchDup = findExistingDuplicateArticle({
+        sourceUrl: fetched.url || rawUrl,
+        sourceFile: fetched.domain || "Web URL",
+        title: customTitle || fetched.title || "",
+      });
+      if (postFetchDup) {
+        if (postFetchDup.archived) await batchPatchArticles([postFetchDup.id], { archived: false });
+        if (el.urlImportInput) el.urlImportInput.value = "";
+        if (el.urlTitleInput) el.urlTitleInput.value = "";
+        if (el.urlImportStatus) el.urlImportStatus.textContent = "";
+        closeModal("importModal");
+        selectArticle(postFetchDup.id, true);
+        showToast(`⚡ 书架已存在同源网页文章，已直接打开《${postFetchDup.title}》`);
+        return;
       }
 
       if (el.urlImportStatus) {
@@ -5496,8 +6786,26 @@
         renderArticleShelf();
       });
     }
+    if (el.btnDimCategory) {
+      el.btnDimCategory.addEventListener("click", () => {
+        shelfSidebarDim = "category";
+        isInlineRenamingIssue = false;
+        renderArticleShelf();
+      });
+    }
+    if (el.btnDimIssue) {
+      el.btnDimIssue.addEventListener("click", () => {
+        shelfSidebarDim = "issue";
+        shelfCategoryFilter = "ALL";
+        isInlineRenamingIssue = false;
+        renderArticleShelf();
+      });
+    }
+    bindIssueQuickActionButtons();
+
     if (el.shelfIssueSelect) {
       el.shelfIssueSelect.addEventListener("change", () => {
+        isInlineRenamingIssue = false;
         shelfIssueFilter = el.shelfIssueSelect.value;
         renderArticleShelf();
       });
@@ -5505,6 +6813,11 @@
     if (el.shelfStatusSelect) {
       el.shelfStatusSelect.addEventListener("change", () => {
         shelfStatusFilter = el.shelfStatusSelect.value;
+        if (shelfStatusFilter === "starred") shelfSpecialBucket = "STARRED";
+        else if (shelfStatusFilter === "archived") shelfSpecialBucket = "ARCHIVED";
+        else if (shelfSpecialBucket === "STARRED" || shelfSpecialBucket === "ARCHIVED") {
+          if (shelfStatusFilter === "ALL") shelfSpecialBucket = "MAIN";
+        }
         renderArticleShelf();
       });
     }
@@ -5517,27 +6830,31 @@
     if (el.btnLayoutGrouped) {
       el.btnLayoutGrouped.addEventListener("click", () => {
         shelfLayoutMode = "grouped";
-        el.btnLayoutGrouped.classList.add("active");
-        el.btnLayoutGrid?.classList.remove("active");
         renderArticleShelf();
       });
     }
     if (el.btnLayoutGrid) {
       el.btnLayoutGrid.addEventListener("click", () => {
         shelfLayoutMode = "grid";
-        el.btnLayoutGrid.classList.add("active");
-        el.btnLayoutGrouped?.classList.remove("active");
+        renderArticleShelf();
+      });
+    }
+    if (el.btnLayoutList) {
+      el.btnLayoutList.addEventListener("click", () => {
+        shelfLayoutMode = "list";
         renderArticleShelf();
       });
     }
     if (el.btnResetFilters) {
       el.btnResetFilters.addEventListener("click", () => {
+        shelfSpecialBucket = "MAIN";
         shelfCategoryFilter = "ALL";
         shelfLangFilter = "ALL";
         shelfDifficultyFilter = "ALL";
         shelfIssueFilter = "ALL";
         shelfStatusFilter = "ALL";
         shelfSearchQuery = "";
+        isInlineRenamingIssue = false;
         if (el.shelfSearchInput) el.shelfSearchInput.value = "";
         if (el.shelfLangSelect) el.shelfLangSelect.value = "ALL";
         if (el.shelfDifficultySelect) el.shelfDifficultySelect.value = "ALL";
@@ -5546,6 +6863,143 @@
         renderArticleShelf();
       });
     }
+    if (el.btnToggleBatchMode) {
+      el.btnToggleBatchMode.addEventListener("click", () => {
+        if (isBatchMode || selectedShelfIds.size > 0) {
+          isBatchMode = false;
+          selectedShelfIds.clear();
+        } else {
+          isBatchMode = true;
+        }
+        renderArticleShelf();
+      });
+    }
+    el.btnBatchSelectAll?.addEventListener("click", () => {
+      const allSelected =
+        lastFilteredArticleIds.length > 0 && lastFilteredArticleIds.every((id) => selectedShelfIds.has(id));
+      if (allSelected) {
+        lastFilteredArticleIds.forEach((id) => selectedShelfIds.delete(id));
+      } else {
+        lastFilteredArticleIds.forEach((id) => selectedShelfIds.add(id));
+        isBatchMode = true;
+      }
+      renderArticleShelf();
+    });
+    el.btnBatchClear?.addEventListener("click", () => {
+      selectedShelfIds.clear();
+      renderArticleShelf();
+    });
+    el.btnExitBatchMode?.addEventListener("click", () => {
+      isBatchMode = false;
+      selectedShelfIds.clear();
+      renderArticleShelf();
+    });
+    el.btnBatchStar?.addEventListener("click", async () => {
+      const ids = Array.from(selectedShelfIds);
+      if (!ids.length) return;
+      const allStarred = articles.filter((a) => selectedShelfIds.has(a.id)).every((a) => a.starred);
+      const nextStar = !allStarred;
+      await batchPatchArticles(ids, { starred: nextStar });
+      showToast(nextStar ? `⭐ 已将 ${ids.length} 篇文章加入重点精读` : `已取消 ${ids.length} 篇文章的重点标记`);
+    });
+    el.btnBatchDone?.addEventListener("click", async () => {
+      const ids = Array.from(selectedShelfIds);
+      if (!ids.length) return;
+      const allDone = articles.filter((a) => selectedShelfIds.has(a.id)).every((a) => a.studyStatus === "done");
+      const nextStatus = allDone ? "unread" : "done";
+      await batchPatchArticles(ids, { studyStatus: nextStatus });
+      showToast(nextStatus === "done" ? `✓ 已批量标记 ${ids.length} 篇为已精读` : `已将 ${ids.length} 篇恢复为未读`);
+    });
+    el.btnBatchArchive?.addEventListener("click", async () => {
+      const ids = Array.from(selectedShelfIds);
+      if (!ids.length) return;
+      const allArch = articles.filter((a) => selectedShelfIds.has(a.id)).every((a) => a.archived);
+      const nextArch = !allArch;
+      selectedShelfIds.clear();
+      await batchPatchArticles(ids, { archived: nextArch });
+      showToast(
+        nextArch ? `📥 已批量归档 ${ids.length} 篇文章` : `↺ 已将 ${ids.length} 篇文章移回主书架`,
+        4800,
+        {
+          label: "↩ 撤销",
+          onAction: () => batchPatchArticles(ids, { archived: allArch }),
+        }
+      );
+    });
+    el.btnBatchEditMeta?.addEventListener("click", openBatchEditModal);
+    el.btnApplyBatchEdit?.addEventListener("click", async () => {
+      const ids = Array.from(selectedShelfIds);
+      if (!ids.length) return;
+      const patch = {};
+      const customCat = String(el.inputBatchCustomCategory?.value || "").trim();
+      const pickedCat = String(el.selectBatchCategory?.value || "").trim();
+      if (customCat || pickedCat) {
+        patch.category = customCat || pickedCat;
+      }
+      const nextIssue = String(el.inputBatchIssueTitle?.value || "").trim();
+      if (nextIssue) {
+        patch.issueTitle = nextIssue;
+      }
+      const splitTagInput = (raw) =>
+        String(raw || "")
+          .replace(/，/g, ",")
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+      const addTags = splitTagInput(el.inputBatchAddTags?.value);
+      const removeTags = splitTagInput(el.inputBatchRemoveTags?.value);
+      if (addTags.length > 0) patch.addTags = addTags;
+      if (removeTags.length > 0) patch.removeTags = removeTags;
+
+      if (Object.keys(patch).length === 0) {
+        showToast("请至少填写一项要批量修改的分类、刊期或标签");
+        return;
+      }
+      closeModal("batchEditModal");
+      await batchPatchArticles(ids, patch);
+      showToast(`✅ 已批量更新 ${ids.length} 篇文章的分类/刊期/标签`);
+    });
+    el.btnBatchMerge?.addEventListener("click", mergeSelectedArticles);
+    el.btnBatchQueue?.addEventListener("click", () => {
+      const ordered = lastFilteredArticleIds.filter((id) => selectedShelfIds.has(id));
+      const ids = ordered.length ? ordered : Array.from(selectedShelfIds);
+      if (!ids.length) return;
+      const seen = new Set(playlistQueue);
+      let added = 0;
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          playlistQueue.push(id);
+          added++;
+        }
+      }
+      updatePlaylistQueueUI();
+      renderArticleShelf();
+      showToast(`📻 已将 ${ids.length} 篇文章加入连播队列（当前共 ${playlistQueue.length} 篇）`, 4200, {
+        label: "▶ 立即开播",
+        onAction: startPlaylistPlayback,
+      });
+    });
+    el.btnBatchAiRate?.addEventListener("click", batchAiRateSelected);
+    el.btnBatchExportMd?.addEventListener("click", batchExportMarkdown);
+    el.btnBatchDelete?.addEventListener("click", () => {
+      batchDeleteArticlesWithUndo(Array.from(selectedShelfIds));
+    });
+
+    // Quick Peek Modal Actions
+    el.btnQpStar?.addEventListener("click", () => {
+      if (quickPeekArticleId) toggleShelfArticleStar(quickPeekArticleId);
+    });
+    el.btnQpArchive?.addEventListener("click", () => {
+      if (quickPeekArticleId) archiveShelfArticleAndAdvance(quickPeekArticleId, true);
+    });
+    el.btnQpPrev?.addEventListener("click", () => stepShelfFocus(-1, true));
+    el.btnQpNext?.addEventListener("click", () => stepShelfFocus(1, true));
+    el.btnQpOpenReader?.addEventListener("click", () => {
+      const targetId = quickPeekArticleId;
+      closeModal("quickPeekModal");
+      if (targetId) selectArticle(targetId, true);
+    });
     if (el.btnStartFilteredRadio) {
       el.btnStartFilteredRadio.addEventListener("click", () => {
         if (!lastFilteredArticleIds.length) return showToast("当前列表没有可连播的文章");
@@ -5578,30 +7032,48 @@
     }
     if (el.btnSaveCategory) {
       el.btnSaveCategory.addEventListener("click", async () => {
-        const art = await ensureFullArticleLoaded(editingCategoryArticleId);
+        const art = articles.find((a) => a.id === editingCategoryArticleId);
         if (!art) return;
         const customCat = el.inputCustomCategory.value.trim();
-        art.category = customCat || el.selectEditCategory.value || "Demo / Custom";
-        if (el.selectEditLang && el.selectEditLang.value) {
-          art.lang = el.selectEditLang.value;
-        }
-        if (el.selectEditDifficulty) {
-          art.difficulty = normalizeDifficulty(el.selectEditDifficulty.value);
-        }
-        if (el.inputEditDifficultyReason) {
-          art.difficulty_reason = el.inputEditDifficultyReason.value.trim();
-        }
-        art.tags = el.inputEditTags.value
-          .replace(/，/g, ",")
-          .split(",")
-          .map((t) => t.trim())
-          .filter(Boolean);
-        normalizeArticleRecord(art);
-        await saveArticleToDisk(art);
+        const nextTitle = String(el.inputEditTitle?.value || "").trim() || art.title;
+        const nextSubtitle = el.inputEditSubtitle ? el.inputEditSubtitle.value.trim() : art.subtitle || "";
+        const nextIssueTitle =
+          String(el.inputEditIssueTitle?.value || "").trim() || art.issueTitle || "未命名来源";
+        const patch = {
+          title: nextTitle,
+          subtitle: nextSubtitle,
+          issueTitle: nextIssueTitle,
+          category: customCat || el.selectEditCategory.value || "Demo / Custom",
+          lang: el.selectEditLang && el.selectEditLang.value ? el.selectEditLang.value : art.lang,
+          difficulty: el.selectEditDifficulty ? normalizeDifficulty(el.selectEditDifficulty.value) : art.difficulty,
+          difficulty_reason: el.inputEditDifficultyReason ? el.inputEditDifficultyReason.value.trim() : art.difficulty_reason,
+          tags: el.inputEditTags.value
+            .replace(/，/g, ",")
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+        };
         closeModal("categoryModal");
-        renderArticleShelf();
-        if (currentArticle && currentArticle.id === art.id) renderCurrentArticleBody();
-        showToast(`✅ 已更新《${art.title}》的分类/语种/难度/标签`);
+        await batchPatchArticles([art.id], patch);
+        showToast(`✅ 已保存《${nextTitle}》的标题、刊期、分类与标签`);
+      });
+    }
+    if (el.btnToggleCurrentStar) {
+      el.btnToggleCurrentStar.addEventListener("click", async () => {
+        closeAllStudioPopovers();
+        if (!currentArticle) return;
+        await toggleShelfArticleStar(currentArticle.id);
+        updateReaderMorePopoverActions();
+      });
+    }
+    if (el.btnToggleCurrentArchive) {
+      el.btnToggleCurrentArchive.addEventListener("click", async () => {
+        closeAllStudioPopovers();
+        if (!currentArticle) return;
+        const nextArch = !currentArticle.archived;
+        await batchPatchArticles([currentArticle.id], { archived: nextArch });
+        updateReaderMorePopoverActions();
+        showToast(nextArch ? "📥 已移入归档箱" : "↺ 已移回主书架");
       });
     }
     if (el.btnToggleArticleDone) {
@@ -6097,7 +7569,77 @@
       const tag = activeEl?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || activeEl?.isContentEditable) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+
+      const openModals = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
+      const isQuickPeekOnlyOpen =
+        openModals.length === 1 && openModals[0].id === "quickPeekModal";
+      if (openModals.length > 0 && !isQuickPeekOnlyOpen) return;
+
+      // Bookshelf & Quick-Peek Rapid Keyboard Triage
+      if (isQuickPeekOnlyOpen || activeView === "shelf") {
+        if (!isQuickPeekOnlyOpen && e.key === "/") {
+          e.preventDefault();
+          el.shelfSearchInput?.focus();
+          return;
+        }
+        if (e.key === "ArrowDown" || e.key === "j" || e.key === "J") {
+          e.preventDefault();
+          stepShelfFocus(1, isQuickPeekOnlyOpen);
+          return;
+        }
+        if (e.key === "ArrowUp" || e.key === "k" || e.key === "K") {
+          e.preventDefault();
+          stepShelfFocus(-1, isQuickPeekOnlyOpen);
+          return;
+        }
+        if (e.code === "Space" || e.key === " ") {
+          if (!isQuickPeekOnlyOpen && (tag === "BUTTON" || tag === "A")) return;
+          e.preventDefault();
+          if (isQuickPeekOnlyOpen) {
+            closeModal("quickPeekModal");
+          } else {
+            const targetId = getEffectiveShelfTargetId();
+            if (targetId) openQuickPeekModal(targetId);
+          }
+          return;
+        }
+        if (e.key === "Enter") {
+          if (!isQuickPeekOnlyOpen && (tag === "BUTTON" || tag === "A")) return;
+          const targetId = isQuickPeekOnlyOpen ? quickPeekArticleId : shelfFocusedId;
+          if (targetId) {
+            e.preventDefault();
+            closeModal("quickPeekModal");
+            selectArticle(targetId, true);
+          }
+          return;
+        }
+        if (e.key === "s" || e.key === "S") {
+          const targetId = isQuickPeekOnlyOpen ? quickPeekArticleId : getEffectiveShelfTargetId();
+          if (targetId) {
+            e.preventDefault();
+            toggleShelfArticleStar(targetId);
+          }
+          return;
+        }
+        if (e.key === "e" || e.key === "E") {
+          const targetId = isQuickPeekOnlyOpen ? quickPeekArticleId : getEffectiveShelfTargetId();
+          if (targetId) {
+            e.preventDefault();
+            archiveShelfArticleAndAdvance(targetId, isQuickPeekOnlyOpen);
+          }
+          return;
+        }
+        if (!isQuickPeekOnlyOpen && (e.key === "x" || e.key === "X")) {
+          const targetId = getEffectiveShelfTargetId();
+          if (targetId) {
+            e.preventDefault();
+            toggleShelfSelection(targetId, false);
+          }
+          return;
+        }
+        return;
+      }
+
       if (activeView !== "reader") return;
 
       if (e.key === "ArrowLeft") {
@@ -6450,27 +7992,41 @@
       el.rawParseStatus.textContent = "正在自动识别语种、分句翻译并提炼核心词汇…";
       try {
         const art = await window.GeminiService.parseRawTextArticle(raw, el.rawTitleInput.value.trim());
-        const record = {
-          id: "doc_txt_" + Date.now(),
+        const resolvedTitle = art.title || el.rawTitleInput.value.trim() || "Custom Article";
+        const existingDup = findExistingDuplicateArticle({
           sourceFile: "Pasted Text",
+          title: resolvedTitle,
+        });
+        const record = {
+          id: existingDup ? existingDup.id : "doc_txt_" + Date.now(),
+          sourceFile: "Pasted Text",
+          issueTitle: existingDup?.issueTitle || "Pasted Text",
           pageRange: "Text",
           createdAt: new Date().toISOString(),
+          starred: Boolean(existingDup?.starred),
+          archived: false,
           lang: art.lang || "",
-          category: art.category || "",
+          category: art.category || existingDup?.category || "",
           section: art.section || "Article",
-          title: art.title || el.rawTitleInput.value.trim() || "Custom Article",
+          title: resolvedTitle,
           subtitle: art.subtitle || "",
           summary_zh: art.summary_zh || "",
           difficulty: normalizeDifficulty(art.difficulty),
           difficulty_reason: String(art.difficulty_reason || "").trim(),
-          tags: Array.isArray(art.tags) ? art.tags : [],
+          tags: Array.isArray(art.tags) ? art.tags : existingDup?.tags || [],
           paragraphs: art.paragraphs || [],
           vocabulary: art.vocabulary || [],
-          chatHistory: [],
+          annotations: existingDup?.annotations || {},
+          chatHistory: existingDup?.chatHistory || [],
         };
         normalizeArticleRecord(record);
         await saveArticleToDisk(record);
-        articles.unshift(record);
+        if (existingDup) {
+          const dupIdx = articles.findIndex((a) => a.id === existingDup.id);
+          if (dupIdx >= 0) articles[dupIdx] = record;
+        } else {
+          articles.unshift(record);
+        }
         el.rawTextInput.value = "";
         el.rawTitleInput.value = "";
         el.rawParseStatus.textContent = "";

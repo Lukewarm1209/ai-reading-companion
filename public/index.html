@@ -73,9 +73,12 @@
   <!-- Page 1: Dedicated Full-Page Bookshelf Management & Search/Filter Center -->
   <div id="shelfPage" class="shelf-page">
     <aside class="shelf-categories">
-      <div class="sidebar-header">
-        <span>🗂 期刊栏目分类</span>
-        <button id="btnRefreshShelf" class="btn-link" title="重新扫描本地文章目录">🔄 刷新</button>
+      <div class="sidebar-header sidebar-header-dual">
+        <div class="sidebar-dim-tabs" role="tablist" aria-label="书架导航维度">
+          <button type="button" id="btnDimCategory" class="seg-btn active" title="按期刊/内容栏目浏览">🗂 栏目</button>
+          <button type="button" id="btnDimIssue" class="seg-btn" title="按导入刊期、电子书或专题合集浏览">📚 刊期</button>
+        </div>
+        <button id="btnRefreshShelf" class="btn-link" title="重新扫描本地文章目录">🔄</button>
       </div>
       <div id="shelfCategoryList" class="shelf-cat-list"></div>
     </aside>
@@ -110,10 +113,12 @@
 
             <select id="shelfStatusSelect" class="filter-pill-select" title="按学习状态筛选">
               <option value="ALL">全部状态</option>
+              <option value="starred">⭐ 重点精读</option>
               <option value="unread">未精读</option>
               <option value="reading">📖 阅读中</option>
               <option value="done">✓ 已精读</option>
               <option value="notes">💬 含笔记</option>
+              <option value="archived">📥 已归档</option>
             </select>
 
             <select id="shelfIssueSelect" class="filter-pill-select filter-select-issue" title="按刊物/书籍来源筛选">
@@ -130,9 +135,10 @@
             </select>
           </div>
 
-          <div class="shelf-layout-switch" title="切换分组或卡片平铺视图">
+          <div class="shelf-layout-switch" title="切换分组、卡片平铺或高密度列表视图">
             <button id="btnLayoutGrouped" class="seg-btn active">分组</button>
             <button id="btnLayoutGrid" class="seg-btn">平铺</button>
+            <button id="btnLayoutList" class="seg-btn">列表</button>
           </div>
         </div>
       </div>
@@ -140,6 +146,10 @@
       <div class="shelf-stats-bar">
         <div class="shelf-stats-left">
           <div id="shelfStatsSummary" class="shelf-stats-text">正在加载文章书架…</div>
+          <div id="issueQuickActions" class="issue-quick-actions hidden">
+            <button type="button" id="btnRenameIssue" class="btn-mini" title="统一重命名当前刊期/合集名称">✏️ 改刊期名</button>
+            <button type="button" id="btnArchiveIssue" class="btn-mini" title="将当前刊期全部文章移入归档箱">📥 整期归档</button>
+          </div>
           <button id="btnResetFilters" class="btn-link hidden">重置筛选</button>
         </div>
         <div class="shelf-stats-actions">
@@ -149,12 +159,34 @@
             <button type="button" id="btnClearQueue" class="btn-mini" title="清空队列">×</button>
           </span>
           <button type="button" id="btnStartFilteredRadio" class="btn-subtle-pill" title="按当前筛选列表顺序连续播报多篇文章">📻 连播列表</button>
+          <button type="button" id="btnToggleBatchMode" class="btn-subtle-pill" title="开启多选批量管理（也可按住 Shift 点击文章或按 X 勾选）">☑ 批量管理</button>
         </div>
       </div>
 
       <div id="continueReadingBar" class="continue-reading-bar hidden"></div>
 
       <div id="shelfCardsContainer" class="shelf-cards-scroll"></div>
+
+      <!-- Floating Bottom Batch Management Bar (shown only in Batch Mode or when >=1 selected) -->
+      <div id="batchActionBar" class="batch-action-bar hidden">
+        <div class="batch-bar-left">
+          <span>已选 <strong id="batchSelectedCount">0</strong> 篇</span>
+          <button type="button" id="btnBatchSelectAll" class="btn-mini">全选当前</button>
+          <button type="button" id="btnBatchClear" class="btn-mini">清空</button>
+        </div>
+        <div class="batch-bar-actions">
+          <button type="button" id="btnBatchStar" class="btn-mini" title="批量标记为重点精读">⭐ 重点</button>
+          <button type="button" id="btnBatchDone" class="btn-mini" title="批量标记为已精读">✓ 已学</button>
+          <button type="button" id="btnBatchArchive" class="btn-mini" title="批量归档或移回主书架">📥 归档</button>
+          <button type="button" id="btnBatchEditMeta" class="btn-mini" title="批量修改分类、所属刊期合集或增删标签">🏷️ 改分类/刊期</button>
+          <button type="button" id="btnBatchMerge" class="btn-mini" title="将跨页拆分的 2 篇以上文章按页码合并为完整长文">🔗 合并长文</button>
+          <button type="button" id="btnBatchQueue" class="btn-mini" title="批量加入语音连播队列">📻 连播</button>
+          <button type="button" id="btnBatchAiRate" class="btn-mini" title="并发调用 AI 为所选文章评定 1~5 星难度">✨ 批量评级</button>
+          <button type="button" id="btnBatchExportMd" class="btn-mini" title="合并导出所选文章的双语精读合集讲义 (.md)">📤 导出合集</button>
+          <button type="button" id="btnBatchDelete" class="btn-mini batch-danger-btn" title="批量删除所选文章（支持撤销）">🗑 删除</button>
+          <button type="button" id="btnExitBatchMode" class="icon-action-btn" title="退出批量管理">×</button>
+        </div>
+      </div>
     </section>
   </div>
 
@@ -438,8 +470,11 @@
 
   <!-- Floating Article More Actions Popover -->
   <div id="articleMorePopover" class="studio-popover studio-popover-menu hidden">
+    <button type="button" id="btnToggleCurrentStar" class="popover-menu-item">⭐ 加入重点精读</button>
+    <button type="button" id="btnToggleCurrentArchive" class="popover-menu-item">📥 移入归档箱</button>
+    <div class="popover-divider"></div>
     <button type="button" id="btnExportArticleGuide" class="popover-menu-item">📤 导出双语精读讲义 (.md)</button>
-    <button type="button" id="btnEditCurrentArticleMeta" class="popover-menu-item">🏷️ 修改分类、语种与难度星级</button>
+    <button type="button" id="btnEditCurrentArticleMeta" class="popover-menu-item">🏷️ 修改标题、刊期、分类与难度</button>
     <div class="popover-divider"></div>
     <div class="popover-nav-pair">
       <button type="button" id="btnPrevArticle" class="btn btn-outline btn-sm">◀ 上一篇</button>
@@ -838,19 +873,36 @@
   <div id="categoryModal" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-header">
-        <h3>🏷️ 修改文章栏目分类与标签</h3>
+        <h3>🏷️ 编辑文章信息、所属刊期合集与分类标签</h3>
         <button class="modal-close" data-close-modal="categoryModal">×</button>
       </div>
       <div class="modal-body">
-        <div id="catModalArticleTitle" class="vocab-meaning"></div>
+        <div id="catModalArticleTitle" class="muted-small"></div>
         <label class="form-field">
-          <span>选择标准栏目分类</span>
-          <select id="selectEditCategory"></select>
+          <span>文章主标题</span>
+          <input type="text" id="inputEditTitle" placeholder="输入文章标题" />
         </label>
-        <label class="form-field">
-          <span>或输入自定义分类名称（填写后优先使用自定义分类）</span>
-          <input type="text" id="inputCustomCategory" placeholder="留空则使用上方下拉选择的标准分类" />
-        </label>
+        <div class="form-grid-2">
+          <label class="form-field">
+            <span>副标题 / 导语（可选）</span>
+            <input type="text" id="inputEditSubtitle" placeholder="可选副标题" />
+          </label>
+          <label class="form-field">
+            <span>所属刊期 / 书卷合集（可用于把多篇文章归入同一专题）</span>
+            <input type="text" id="inputEditIssueTitle" list="existingIssuesDatalist" placeholder="例如: AI 深度精选集" />
+            <datalist id="existingIssuesDatalist"></datalist>
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label class="form-field">
+            <span>选择标准栏目分类</span>
+            <select id="selectEditCategory"></select>
+          </label>
+          <label class="form-field">
+            <span>或自定义分类（填写后优先使用）</span>
+            <input type="text" id="inputCustomCategory" placeholder="留空则使用左侧标准分类" />
+          </label>
+        </div>
         <label class="form-field">
           <span>文档语种（用于匹配母语朗读与语法外教）</span>
           <select id="selectEditLang"></select>
@@ -949,6 +1001,77 @@
           <button type="button" id="btnGradeWriting" class="btn btn-primary">✨ 提交 AI 外教批改润色</button>
         </div>
         <div id="writingResultBox" class="writing-result-box hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 7: 1-Second Article Quick Peek & Rapid Triage -->
+  <div id="quickPeekModal" class="modal-backdrop hidden">
+    <div class="modal modal-large quick-peek-modal">
+      <div class="modal-header">
+        <div class="qp-header-meta">
+          <span id="qpKicker" class="card-kicker"></span>
+          <span id="qpBadges" class="qp-badges-row"></span>
+        </div>
+        <button class="modal-close" data-close-modal="quickPeekModal">×</button>
+      </div>
+      <div class="modal-body">
+        <h2 id="qpTitle" class="qp-title"></h2>
+        <div id="qpSubtitle" class="qp-subtitle hidden"></div>
+        <div id="qpSummaryBox" class="ed-summary-box"></div>
+        <div id="qpVocabRow" class="qp-vocab-row hidden"></div>
+        <div class="qp-preview-section">
+          <div class="qp-section-label">📄 开篇双语试读</div>
+          <div id="qpFirstEn" class="qp-first-en"></div>
+          <div id="qpFirstZh" class="qp-first-zh"></div>
+        </div>
+      </div>
+      <div class="modal-footer qp-footer">
+        <div class="qp-triage-left">
+          <button type="button" id="btnQpStar" class="btn btn-outline btn-sm" title="快捷键 S">⭐ 重点精读</button>
+          <button type="button" id="btnQpArchive" class="btn btn-outline btn-sm" title="快捷键 E">📥 归档跳过</button>
+          <button type="button" id="btnQpPrev" class="btn btn-ghost btn-sm" title="快捷键 ↑ / K">◀ 上一篇</button>
+          <button type="button" id="btnQpNext" class="btn btn-ghost btn-sm" title="快捷键 ↓ / J">下一篇 ▶</button>
+        </div>
+        <button type="button" id="btnQpOpenReader" class="btn btn-primary" title="快捷键 Enter">📖 进入完整伴读</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 8: Batch Edit Category, Issue/Collection & Tags -->
+  <div id="batchEditModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="batchEditModalTitle">🏷️ 批量整理文章分类、刊期与标签</h3>
+        <button class="modal-close" data-close-modal="batchEditModal">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="form-field">
+          <span>批量调整栏目分类（保持“不修改”则保留各篇原分类）</span>
+          <select id="selectBatchCategory"></select>
+        </label>
+        <label class="form-field">
+          <span>或填入自定义新分类名（填写后优先应用）</span>
+          <input type="text" id="inputBatchCustomCategory" placeholder="留空则按上方下拉框处理" />
+        </label>
+        <label class="form-field">
+          <span>批量归入刊期 / 书卷合集（留空则保持各篇原刊期不变）</span>
+          <input type="text" id="inputBatchIssueTitle" list="existingIssuesDatalist" placeholder="例如: The Economist · 本周精选 / 宏观经济专题" />
+        </label>
+        <div class="form-grid-2">
+          <label class="form-field">
+            <span>批量追加标签（逗号分隔）</span>
+            <input type="text" id="inputBatchAddTags" placeholder="例如: 重点, AI, 必背" />
+          </label>
+          <label class="form-field">
+            <span>批量移除标签（逗号分隔）</span>
+            <input type="text" id="inputBatchRemoveTags" placeholder="要移除的旧标签" />
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span class="muted-small">提示：留空的字段不会覆盖原有文章数据</span>
+        <button type="button" id="btnApplyBatchEdit" class="btn btn-primary">应用批量修改</button>
       </div>
     </div>
   </div>
