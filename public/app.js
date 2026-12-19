@@ -191,6 +191,12 @@
     btnTogglePdfOrigin: document.getElementById("btnTogglePdfOrigin"),
     btnPracticeModal: document.getElementById("btnPracticeModal"),
     btnExportArticleGuide: document.getElementById("btnExportArticleGuide"),
+    btnAudioPopover: document.getElementById("btnAudioPopover"),
+    audioSpeedBadge: document.getElementById("audioSpeedBadge"),
+    audioSettingsPopover: document.getElementById("audioSettingsPopover"),
+    btnArticleMorePopover: document.getElementById("btnArticleMorePopover"),
+    articleMorePopover: document.getElementById("articleMorePopover"),
+    btnEditCurrentArticleMeta: document.getElementById("btnEditCurrentArticleMeta"),
     btnTypographyPopover: document.getElementById("btnTypographyPopover"),
     btnToggleTutorPane: document.getElementById("btnToggleTutorPane"),
     ttsStatusText: document.getElementById("ttsStatusText"),
@@ -771,8 +777,49 @@
     }
   }
 
+  function closeAllStudioPopovers(exceptEl = null) {
+    const pairs = [
+      [el.audioSettingsPopover, el.btnAudioPopover],
+      [el.typographyPopover, el.btnTypographyPopover],
+      [el.articleMorePopover, el.btnArticleMorePopover],
+    ];
+    for (const [pop, btn] of pairs) {
+      if (!pop || pop === exceptEl) continue;
+      pop.classList.add("hidden");
+      btn?.classList.remove("active");
+    }
+  }
+
+  function toggleStudioPopover(popEl, triggerBtn) {
+    if (!popEl) return;
+    const willOpen = popEl.classList.contains("hidden");
+    closeAllStudioPopovers(popEl);
+    if (!willOpen) {
+      popEl.classList.add("hidden");
+      triggerBtn?.classList.remove("active");
+      return;
+    }
+    popEl.classList.remove("hidden");
+    triggerBtn?.classList.add("active");
+    if (triggerBtn) {
+      const r = triggerBtn.getBoundingClientRect();
+      const popW = popEl.offsetWidth || 312;
+      const left = Math.max(12, Math.min(window.innerWidth - popW - 12, r.right - popW));
+      popEl.style.right = "auto";
+      popEl.style.left = `${Math.round(left)}px`;
+      popEl.style.top = `${Math.round(r.bottom + 8)}px`;
+    }
+  }
+
+  function syncAudioSpeedBadge() {
+    if (!el.audioSpeedBadge || !el.selectSpeed) return;
+    const v = parseFloat(el.selectSpeed.value) || 1;
+    el.audioSpeedBadge.textContent = `${Number.isInteger(v) ? v.toFixed(1) : v}x`;
+  }
+
   function switchMainView(viewName) {
     activeView = viewName === "reader" ? "reader" : "shelf";
+    closeAllStudioPopovers();
     if (activeView === "shelf") {
       stopAllPlayback();
     }
@@ -790,7 +837,7 @@
     const langs = Array.from(new Set(articles.map((a) => a.lang || "en-GB")));
     const prev = shelfLangFilter;
     el.shelfLangSelect.innerHTML =
-      `<option value="ALL">全部语种 (${articles.length} 篇)</option>` +
+      `<option value="ALL">全部语种</option>` +
       langs
         .map((code) => {
           const meta = getLanguageMeta(code);
@@ -811,11 +858,11 @@
     const issues = Array.from(new Set(articles.map((a) => a.issueTitle || "未命名来源")));
     const prev = shelfIssueFilter;
     el.shelfIssueSelect.innerHTML =
-      `<option value="ALL">全部期刊来源 (${articles.length} 篇)</option>` +
+      `<option value="ALL">全部来源</option>` +
       issues
         .map((iss) => {
           const cnt = articles.filter((a) => a.issueTitle === iss).length;
-          return `<option value="${escapeHtml(iss)}">${escapeHtml(iss)} (${cnt} 篇)</option>`;
+          return `<option value="${escapeHtml(iss)}">${escapeHtml(iss)} (${cnt})</option>`;
         })
         .join("");
     if (issues.includes(prev)) {
@@ -1013,15 +1060,15 @@
         shelfDifficultyFilter === "unrated"
           ? "未评级"
           : shelfDifficultyFilter !== "ALL"
-          ? getDifficultyMeta(shelfDifficultyFilter).fullLabel
+          ? getDifficultyMeta(shelfDifficultyFilter).shortLabel
           : "";
       el.shelfStatsSummary.innerHTML =
-        `当前显示 <strong>${finalArticles.length}</strong> 篇` +
-        (langMeta ? ` · 语种：<strong>${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</strong>` : "") +
-        (diffFilterLabel ? ` · 难度：<strong>${escapeHtml(diffFilterLabel)}</strong>` : "") +
-        (shelfCategoryFilter !== "ALL" ? ` · 栏目：<strong>${escapeHtml(shelfCategoryFilter)}</strong>` : "") +
-        (qLower ? ` · 搜寻词：<strong>"${escapeHtml(shelfSearchQuery.trim())}"</strong>` : "") +
-        ` <span class="muted-small">（书架总计 ${articles.length} 篇 · 覆盖 ${orderedCats.length} 个分类 · 已精读 ${totalDone} 篇）</span>`;
+        `共 <strong>${finalArticles.length}</strong>${hasFilter ? ` / ${articles.length}` : ""} 篇` +
+        ` <span class="muted-small">· ${orderedCats.length} 个栏目 · 已精读 ${totalDone} 篇</span>` +
+        (langMeta ? ` · <strong>${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</strong>` : "") +
+        (diffFilterLabel ? ` · <strong>${escapeHtml(diffFilterLabel)}</strong>` : "") +
+        (shelfCategoryFilter !== "ALL" ? ` · <strong>${escapeHtml(shelfCategoryFilter)}</strong>` : "") +
+        (qLower ? ` · 搜寻 <strong>"${escapeHtml(shelfSearchQuery.trim())}"</strong>` : "");
     }
     if (el.btnResetFilters) {
       el.btnResetFilters.classList.toggle("hidden", !hasFilter);
@@ -1045,7 +1092,7 @@
       const noteTurns = Math.floor((art.chatHistory?.length || 0) / 2);
       const matchBadge = matchZones.get(art.id);
       const tagList = [
-        ...(art.tags || []).slice(0, 4),
+        ...(art.tags || []).slice(0, 3),
         ...(art.vocabulary || []).slice(0, 2).map((v) => v.word),
       ].filter(Boolean);
 
@@ -1054,53 +1101,61 @@
       const diffBadgeHtml = diffMeta.level
         ? `<span class="badge-diff ${diffMeta.cls}" title="${escapeHtml(
             art.difficulty_reason ? `${diffMeta.fullLabel}：${art.difficulty_reason}` : diffMeta.fullLabel
-          )}">${escapeHtml(diffMeta.shortLabel)}</span>`
-        : `<button class="badge-diff-btn" data-ai-rate="${escapeHtml(art.id)}" title="点击调用 AI 评定本文阅读难度（1~5星）">✨ AI评级</button>`;
+          )}">${escapeHtml(diffMeta.stars)}</span>`
+        : `<button class="badge-diff-btn" data-ai-rate="${escapeHtml(art.id)}" title="点击调用 AI 评定本文阅读难度（1~5星）">✨ 评级</button>`;
       const dispPct = isDone ? 100 : art.progressPct || 0;
       const hasProgress = isDone || dispPct > 0 || (art.lastSentenceIdx || 0) > 0;
       const progressRowHtml = hasProgress
         ? `<div class="shelf-progress-row" title="上次读到第 ${(art.lastSentenceIdx || 0) + 1} / ${art._sentCount} 句">
              <div class="shelf-progress-track"><div class="shelf-progress-fill" style="width:${Math.max(4, dispPct)}%"></div></div>
-             <span class="shelf-progress-label">${isDone ? "100% 已完读" : `${dispPct}% · 句#${(art.lastSentenceIdx || 0) + 1}`}</span>
+             <span class="shelf-progress-label">${isDone ? "已完读" : `${dispPct}%`}</span>
            </div>`
         : "";
-      const readBtnLabel = !isDone && (art.lastSentenceIdx || 0) > 0 ? "📖 继续精读" : "📖 精读";
+      const readBtnLabel = isDone ? "重读" : (art.lastSentenceIdx || 0) > 0 ? "继续" : "精读";
       const inQueue = playlistQueue.includes(art.id);
+      const kickerText = `${art.category}${art.pageRange ? ` · ${art.pageRange}` : ""}`;
+      const digestHtml = art.summary_zh
+        ? `<div class="shelf-card-summary">${escapeHtml(art.summary_zh)}</div>`
+        : art.subtitle
+        ? `<div class="shelf-card-subtitle">${escapeHtml(art.subtitle)}</div>`
+        : "";
       return `
         <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""}" data-card-id="${escapeHtml(art.id)}">
-          <div class="shelf-card-badges">
-            <span class="badge-lang">${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</span>
-            <span class="badge-cat">${escapeHtml(art.category)}</span>
-            ${diffBadgeHtml}
-            ${art.pageRange ? `<span class="badge-page">${escapeHtml(art.pageRange)}</span>` : ""}
-            ${isDone ? `<span class="badge-done">✓ 已精读</span>` : ""}
-            ${noteTurns > 0 ? `<span class="badge-notes">💬 ${noteTurns} 条精讲</span>` : ""}
-            ${matchBadge ? `<span class="badge-match">${escapeHtml(matchBadge)}</span>` : ""}
+          <div class="shelf-card-top">
+            <span class="card-kicker" title="${escapeHtml(kickerText)}">${escapeHtml(kickerText)}</span>
+            <div class="card-top-right">
+              ${matchBadge ? `<span class="badge-match">${escapeHtml(matchBadge)}</span>` : ""}
+              ${diffBadgeHtml}
+              <span class="badge-lang">${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</span>
+            </div>
           </div>
           <h3 class="shelf-card-title" data-open-read="${escapeHtml(art.id)}">${escapeHtml(art.title)}</h3>
-          ${art.subtitle ? `<div class="shelf-card-subtitle">${escapeHtml(art.subtitle)}</div>` : ""}
-          ${art.summary_zh ? `<div class="shelf-card-summary">${escapeHtml(art.summary_zh)}</div>` : ""}
+          ${digestHtml}
           ${
             tagList.length
               ? `<div class="shelf-card-tags">${tagList
-                  .slice(0, 5)
-                  .map((t) => `<span class="shelf-tag" data-filter-tag="${escapeHtml(t)}">#${escapeHtml(t.slice(0, 24))}</span>`)
+                  .slice(0, 3)
+                  .map((t) => `<span class="shelf-tag" data-filter-tag="${escapeHtml(t)}">#${escapeHtml(t.slice(0, 22))}</span>`)
                   .join("")}</div>`
               : ""
           }
           ${progressRowHtml}
           <div class="shelf-card-footer">
-            <span class="shelf-card-meta">${art._sentCount} 句 · ${escapeHtml(art._lengthLabel || `~${art._wordCount} 词`)}</span>
+            <span class="shelf-card-meta">${art._sentCount} 句 · ${escapeHtml(art._lengthLabel || `~${art._wordCount} 词`)}${
+        noteTurns > 0 ? ` · 💬 ${noteTurns}` : ""
+      }</span>
             <div class="shelf-card-actions">
+              <div class="card-hover-actions">
+                <button class="icon-action-btn ${inQueue ? "in-queue" : ""}" data-queue-art="${escapeHtml(art.id)}" title="${
+        inQueue ? "移出连播队列" : "加入连续听读队列"
+      }">${inQueue ? "📻✓" : "📻"}</button>
+                <button class="icon-action-btn" data-edit-cat="${escapeHtml(art.id)}" title="修改分类、语种与难度">🏷️</button>
+                <button class="icon-action-btn" data-toggle-done="${escapeHtml(art.id)}" title="${
+        isDone ? "恢复为未读" : "标记为已精读"
+      }">${isDone ? "↺" : "✓"}</button>
+                <button class="icon-action-btn" data-del-art="${escapeHtml(art.id)}" title="从书架删除">🗑</button>
+              </div>
               <button class="btn btn-primary btn-sm" data-open-read="${escapeHtml(art.id)}">${readBtnLabel}</button>
-              <button class="btn-mini ${inQueue ? "in-queue" : ""}" data-queue-art="${escapeHtml(art.id)}" title="加入或移出连续听读电台队列">${
-                inQueue ? "✓ 队列" : "＋队列"
-              }</button>
-              <button class="btn-mini" data-edit-cat="${escapeHtml(art.id)}" title="修改此文章分类与标签">🏷️ 分类</button>
-              <button class="btn-mini" data-toggle-done="${escapeHtml(art.id)}" title="切换已精读/未读状态">${
-                isDone ? "↺ 未读" : "✓ 已学"
-              }</button>
-              <button class="btn-mini" data-del-art="${escapeHtml(art.id)}" title="从书架删除">🗑</button>
             </div>
           </div>
         </div>
@@ -1252,7 +1307,7 @@
     if (!el.btnToggleArticleDone || !currentArticle) return;
     const isDone = currentArticle.studyStatus === "done";
     el.btnToggleArticleDone.classList.toggle("active", isDone);
-    el.btnToggleArticleDone.textContent = isDone ? "✓ 已精读" : "✓ 标为已学";
+    el.btnToggleArticleDone.textContent = isDone ? "✓ 已精读" : "✓ 已学";
   }
 
   function isCurrentArticleFromPdf() {
@@ -1864,13 +1919,17 @@
     el.articleContainer.innerHTML = `
       <div class="ed-top-rule"></div>
       <div class="ed-section">
-        <span>${escapeHtml(currentArticle.section || "Article")}</span>
+        <span>${escapeHtml(currentArticle.section || currentArticle.category || "Article")}${
+      currentArticle.pageRange ? ` · ${escapeHtml(currentArticle.pageRange)}` : ""
+    }</span>
+      </div>
+      <h1 class="ed-title">${escapeHtml(currentArticle.title)}</h1>
+      ${currentArticle.subtitle ? `<p class="ed-subtitle">${escapeHtml(currentArticle.subtitle)}</p>` : ""}
+      <div class="ed-meta-row">
         <span class="badge-lang">${escapeHtml(readerLangMeta.flag)} ${escapeHtml(readerLangMeta.shortLabel)}</span>
         ${readerDiffHtml}
         ${coverageBadgeHtml}
       </div>
-      <h1 class="ed-title">${escapeHtml(currentArticle.title)}</h1>
-      ${currentArticle.subtitle ? `<p class="ed-subtitle">${escapeHtml(currentArticle.subtitle)}</p>` : ""}
       ${
         currentArticle.summary_zh
           ? `<div class="ed-summary-box">
@@ -2052,10 +2111,10 @@
   function updatePlayButtonUI() {
     if (isPlayingArticle) {
       el.playBtnIcon.textContent = "⏸";
-      el.playBtnLabel.textContent = "暂停朗读";
+      el.playBtnLabel.textContent = "暂停";
     } else {
       el.playBtnIcon.textContent = "▶";
-      el.playBtnLabel.textContent = "朗读全文";
+      el.playBtnLabel.textContent = "朗读";
     }
   }
 
@@ -2646,6 +2705,25 @@
       !e.target.closest("#btnTypographyPopover")
     ) {
       el.typographyPopover.classList.add("hidden");
+      el.btnTypographyPopover?.classList.remove("active");
+    }
+    if (
+      el.audioSettingsPopover &&
+      !el.audioSettingsPopover.classList.contains("hidden") &&
+      !e.target.closest("#audioSettingsPopover") &&
+      !e.target.closest("#btnAudioPopover")
+    ) {
+      el.audioSettingsPopover.classList.add("hidden");
+      el.btnAudioPopover?.classList.remove("active");
+    }
+    if (
+      el.articleMorePopover &&
+      !el.articleMorePopover.classList.contains("hidden") &&
+      !e.target.closest("#articleMorePopover") &&
+      !e.target.closest("#btnArticleMorePopover")
+    ) {
+      el.articleMorePopover.classList.add("hidden");
+      el.btnArticleMorePopover?.classList.remove("active");
     }
   });
 
@@ -2914,7 +2992,6 @@
         });
         el.btnVoiceInterrupt.classList.add("recording");
         el.voiceBtnIcon.textContent = "⏹";
-        el.voiceBtnText.textContent = "讲完了，点击发送给 Gemini";
         el.recordingBar.classList.remove("hidden");
       } catch (err) {
         showToast(err.message);
@@ -2922,7 +2999,6 @@
     } else {
       el.btnVoiceInterrupt.classList.remove("recording");
       el.voiceBtnIcon.textContent = "🎙️";
-      el.voiceBtnText.textContent = "语音打断提问 (Alt+V)";
       el.recordingBar.classList.add("hidden");
 
       try {
@@ -2940,7 +3016,6 @@
     window.VoiceRecorder.cancelRecording();
     el.btnVoiceInterrupt.classList.remove("recording");
     el.voiceBtnIcon.textContent = "🎙️";
-    el.voiceBtnText.textContent = "语音打断提问 (Alt+V)";
     el.recordingBar.classList.add("hidden");
     showToast("已取消本次录音");
   }
@@ -4885,6 +4960,7 @@
     }
     if (el.btnPrevArticle) {
       el.btnPrevArticle.addEventListener("click", () => {
+        closeAllStudioPopovers();
         if (!currentArticle || !lastFilteredArticleIds.length) return;
         const pos = lastFilteredArticleIds.indexOf(currentArticle.id);
         const prevId = pos > 0 ? lastFilteredArticleIds[pos - 1] : lastFilteredArticleIds[lastFilteredArticleIds.length - 1];
@@ -4893,10 +4969,17 @@
     }
     if (el.btnNextArticle) {
       el.btnNextArticle.addEventListener("click", () => {
+        closeAllStudioPopovers();
         if (!currentArticle || !lastFilteredArticleIds.length) return;
         const pos = lastFilteredArticleIds.indexOf(currentArticle.id);
         const nextId = pos >= 0 && pos + 1 < lastFilteredArticleIds.length ? lastFilteredArticleIds[pos + 1] : lastFilteredArticleIds[0];
         selectArticle(nextId, true);
+      });
+    }
+    if (el.btnEditCurrentArticleMeta) {
+      el.btnEditCurrentArticleMeta.addEventListener("click", () => {
+        closeAllStudioPopovers();
+        if (currentArticle) openCategoryEditorModal(currentArticle.id);
       });
     }
 
@@ -4930,6 +5013,7 @@
 
     el.selectSpeed.addEventListener("change", () => {
       articleAudio.playbackRate = parseFloat(el.selectSpeed.value) || 1.0;
+      syncAudioSpeedBadge();
     });
 
     if (el.selectBrowserVoice) {
@@ -5009,9 +5093,19 @@
       }
     });
 
+    if (el.btnAudioPopover) {
+      el.btnAudioPopover.addEventListener("click", () => {
+        toggleStudioPopover(el.audioSettingsPopover, el.btnAudioPopover);
+      });
+    }
+    if (el.btnArticleMorePopover) {
+      el.btnArticleMorePopover.addEventListener("click", () => {
+        toggleStudioPopover(el.articleMorePopover, el.btnArticleMorePopover);
+      });
+    }
     if (el.btnTypographyPopover) {
       el.btnTypographyPopover.addEventListener("click", () => {
-        el.typographyPopover?.classList.toggle("hidden");
+        toggleStudioPopover(el.typographyPopover, el.btnTypographyPopover);
       });
     }
     document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
@@ -5122,7 +5216,10 @@
     }
 
     if (el.btnExportArticleGuide) {
-      el.btnExportArticleGuide.addEventListener("click", exportCurrentArticleStudyDigest);
+      el.btnExportArticleGuide.addEventListener("click", () => {
+        closeAllStudioPopovers();
+        exportCurrentArticleStudyDigest();
+      });
     }
 
     if (el.btnVocabPopSpeak) {
@@ -5227,7 +5324,13 @@
       const q = el.questionInput.value.trim();
       if (!q) return;
       el.questionInput.value = "";
+      el.questionInput.style.height = "30px";
       submitTutorQuestion({ questionText: q });
+    });
+
+    el.questionInput.addEventListener("input", () => {
+      el.questionInput.style.height = "30px";
+      el.questionInput.style.height = `${Math.min(92, el.questionInput.scrollHeight)}px`;
     });
 
     el.questionInput.addEventListener("keydown", (e) => {
@@ -5736,9 +5839,11 @@
   async function init() {
     initClientPresenceHeartbeat();
     applyTypographySettings();
+    syncAudioSpeedBadge();
 
-    if (navigator.webdriver === true && el.idePreviewBanner) {
-      el.idePreviewBanner.classList.remove("hidden");
+    if (navigator.webdriver === true) {
+      el.idePreviewBanner?.classList.remove("hidden");
+      el.btnOpenExternal?.classList.remove("hidden");
     }
 
     await window.GeminiService.checkAntigravityStatus();

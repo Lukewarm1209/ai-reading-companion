@@ -12,33 +12,33 @@
   <header class="topbar">
     <div class="brand">
       <div class="economist-badge">AI Reader</div>
-      <div class="topbar-nav">
-        <button id="btnNavShelf" class="nav-view-btn active" title="管理全刊分类书架与搜索筛选">
-          <span>📚 已解析文章书架</span>
+      <nav class="topbar-nav" aria-label="Primary Views">
+        <button id="btnNavShelf" class="nav-view-btn active" title="管理分类书架与搜索筛选">
+          <span>📚 书架</span>
           <span id="navShelfCount" class="pill-count">0</span>
         </button>
-        <button id="btnNavReader" class="nav-view-btn" title="进入逐句伴读与语法精讲工作台">
-          <span>📖 精读伴读台</span>
-          <span id="navReaderTitle" class="nav-reader-sub">点击文章进入</span>
+        <button id="btnNavReader" class="nav-view-btn" title="进入逐句伴读与语法精讲台">
+          <span>📖 伴读台</span>
+          <span id="navReaderTitle" class="nav-reader-sub"></span>
         </button>
-      </div>
+      </nav>
     </div>
 
     <div class="topbar-actions">
-      <button id="btnOpenExternal" class="btn btn-outline" title="在系统 Chrome/Edge 浏览器中打开以获得扬声器声音与麦克风权限">
-        <span>🌐 在系统浏览器打开</span>
+      <button id="btnOpenExternal" class="btn btn-outline btn-sm hidden" title="在系统浏览器中打开以获得扬声器与麦克风权限">
+        <span>🌐 浏览器打开</span>
       </button>
-      <button id="btnImportPdf" class="btn btn-primary" title="导入本地多语种 PDF、网页链接、EPUB 电子书或粘贴文章">
-        <span>＋ 导入刊物 / 网页 / EPUB</span>
+      <button id="btnImportPdf" class="btn btn-primary" title="导入本地 PDF、网页链接、EPUB 电子书或粘贴文本">
+        <span>＋ 导入</span>
       </button>
-      <button id="btnVocabDrawer" class="btn btn-ghost" title="查看收藏的生词与句型">
+      <button id="btnVocabDrawer" class="btn btn-ghost" title="查看生词本与 SRS 闪卡复习">
         <span>📓 生词本</span>
         <span id="vocabCountBadge" class="pill-count">0</span>
       </button>
-      <button id="btnThemeToggle" class="btn btn-ghost" title="切换护眼暗色/纸质亮色主题">
-        <span id="themeIcon">🌙</span>
+      <button id="btnThemeToggle" class="btn btn-ghost btn-icon-only" title="切换阅读主题（纸质 / 羊皮纸 / 暗色）">
+        <span id="themeIcon">📜</span>
       </button>
-      <button id="btnSettings" class="btn btn-outline" title="配置解析引擎（默认 Antigravity Ultra 免 Key）、API Key 与语音参数">
+      <button id="btnSettings" class="btn btn-outline" title="配置 AI 引擎（默认 Antigravity 免 Key）与语音参数">
         <span id="apiStatusDot" class="status-dot"></span>
         <span id="apiStatusLabel">引擎设置</span>
       </button>
@@ -82,88 +82,73 @@
 
     <section class="shelf-main">
       <div class="shelf-filter-bar">
-        <div class="shelf-search-row">
+        <div class="shelf-toolbar-main">
           <div class="shelf-search-box">
             <span class="search-icon">🔍</span>
             <input
               type="text"
               id="shelfSearchInput"
-              placeholder="搜寻标题、中文导读、外语原句、地道词汇或主题标签（支持 EN / JA / FR / DE / ES / KO / ZH 等）…"
+              placeholder="搜索标题、导读、外语原句、词汇或标签…"
             />
-            <button id="btnClearSearch" class="search-clear hidden" title="清空搜寻词">×</button>
+            <button id="btnClearSearch" class="search-clear hidden" title="清空搜索">×</button>
           </div>
-        </div>
 
-        <div class="shelf-filters-row">
           <div class="shelf-filter-group">
-            <label class="speed-label">
-              <span>语种</span>
-              <select id="shelfLangSelect">
-                <option value="ALL">全部语种</option>
-              </select>
-            </label>
+            <select id="shelfLangSelect" class="filter-pill-select" title="按语种筛选">
+              <option value="ALL">全部语种</option>
+            </select>
 
-            <label class="speed-label">
-              <span>难度</span>
-              <select id="shelfDifficultySelect">
-                <option value="ALL">全部难度</option>
-                <option value="1">★☆☆☆☆ 1星 入门</option>
-                <option value="2">★★☆☆☆ 2星 基础</option>
-                <option value="3">★★★☆☆ 3星 进阶</option>
-                <option value="4">★★★★☆ 4星 深度</option>
-                <option value="5">★★★★★ 5星 专家</option>
-                <option value="unrated">未评级</option>
-              </select>
-            </label>
+            <select id="shelfDifficultySelect" class="filter-pill-select" title="按 AI 难度星级筛选">
+              <option value="ALL">全部难度</option>
+              <option value="1">★☆☆☆☆ 1星 入门</option>
+              <option value="2">★★☆☆☆ 2星 基础</option>
+              <option value="3">★★★☆☆ 3星 进阶</option>
+              <option value="4">★★★★☆ 4星 深度</option>
+              <option value="5">★★★★★ 5星 专家</option>
+              <option value="unrated">未评级</option>
+            </select>
 
-            <label class="speed-label">
-              <span>期刊</span>
-              <select id="shelfIssueSelect">
-                <option value="ALL">全部期刊来源</option>
-              </select>
-            </label>
+            <select id="shelfStatusSelect" class="filter-pill-select" title="按学习状态筛选">
+              <option value="ALL">全部状态</option>
+              <option value="unread">未精读</option>
+              <option value="reading">📖 阅读中</option>
+              <option value="done">✓ 已精读</option>
+              <option value="notes">💬 含笔记</option>
+            </select>
 
-            <label class="speed-label">
-              <span>状态</span>
-              <select id="shelfStatusSelect">
-                <option value="ALL">全部状态</option>
-                <option value="unread">未精读</option>
-                <option value="reading">📖 阅读中 (有进度)</option>
-                <option value="done">✓ 已精读</option>
-                <option value="notes">💬 含问答笔记</option>
-              </select>
-            </label>
+            <select id="shelfIssueSelect" class="filter-pill-select filter-select-issue" title="按刊物/书籍来源筛选">
+              <option value="ALL">全部来源</option>
+            </select>
 
-            <label class="speed-label">
-              <span>排序</span>
-              <select id="shelfSortSelect">
-                <option value="page_asc" selected>按期刊页码顺序 (p.7 → p.82)</option>
-                <option value="diff_asc">按难度由易到难 (1★ → 5★)</option>
-                <option value="diff_desc">按难度由难到易 (5★ → 1★)</option>
-                <option value="recent">按最近导入/更新</option>
-                <option value="short_first">按篇幅由短到长（碎片精读）</option>
-                <option value="long_first">按篇幅由长到短（深度长文）</option>
-              </select>
-            </label>
+            <select id="shelfSortSelect" class="filter-pill-select" title="排序方式">
+              <option value="page_asc" selected>页码顺序</option>
+              <option value="diff_asc">难度：易 → 难</option>
+              <option value="diff_desc">难度：难 → 易</option>
+              <option value="recent">最近导入</option>
+              <option value="short_first">篇幅：短 → 长</option>
+              <option value="long_first">篇幅：长 → 短</option>
+            </select>
           </div>
 
-          <div class="shelf-layout-switch">
-            <button id="btnLayoutGrouped" class="chip-toggle active">按栏目分组</button>
-            <button id="btnLayoutGrid" class="chip-toggle">卡片平铺</button>
+          <div class="shelf-layout-switch" title="切换分组或卡片平铺视图">
+            <button id="btnLayoutGrouped" class="seg-btn active">分组</button>
+            <button id="btnLayoutGrid" class="seg-btn">平铺</button>
           </div>
         </div>
       </div>
 
       <div class="shelf-stats-bar">
-        <div id="shelfStatsSummary" class="shelf-stats-text">正在加载文章书架…</div>
+        <div class="shelf-stats-left">
+          <div id="shelfStatsSummary" class="shelf-stats-text">正在加载文章书架…</div>
+          <button id="btnResetFilters" class="btn-link hidden">重置筛选</button>
+        </div>
         <div class="shelf-stats-actions">
-          <button type="button" id="btnStartFilteredRadio" class="btn btn-outline btn-sm" title="按当前书架列表顺序连续语音播报多篇文章">📻 连播当前列表</button>
           <span id="playlistQueueChip" class="playlist-queue-chip hidden">
             <span id="playlistQueueLabel">📻 队列 0 篇</span>
             <button type="button" id="btnPlayQueueNow" class="btn-mini">▶ 开播</button>
-            <button type="button" id="btnClearQueue" class="btn-mini" title="清空连播队列">×</button>
+            <button type="button" id="btnClearQueue" class="btn-mini" title="清空队列">×</button>
           </span>
-          <button id="btnResetFilters" class="btn-link hidden">重置全部筛选条件</button>
+          <button type="button" id="btnStartFilteredRadio" class="btn-subtle-pill" title="按当前筛选列表顺序连续播报多篇文章">📻 连播列表</button>
         </div>
       </div>
 
@@ -199,67 +184,42 @@
 
     <!-- Center Reader Stage -->
     <main class="reader-pane" id="readerPane">
-      <!-- Sticky Audio Player Bar -->
+      <!-- Clean Single-Row Sticky Reader & Audio Toolbar -->
       <div class="player-bar">
-        <div class="player-controls">
-          <button id="btnBackToShelf" class="btn btn-outline btn-sm" title="返回文章书架管理中心">← 返回书架</button>
-          <button id="btnPrevSent" class="icon-btn" title="上一句 (←)">⏮</button>
-          <button id="btnPlayPause" class="play-btn" title="连续朗读 / 暂停 (快捷键 Space)">
-            <span id="playBtnIcon">▶</span>
-            <span id="playBtnLabel">朗读全文</span>
+        <div class="player-zone-left">
+          <button id="btnBackToShelf" class="btn-back-shelf" title="返回文章书架">← 书架</button>
+          <div class="transport-capsule">
+            <button id="btnPrevSent" class="transport-step-btn" title="上一句 (←)">⏮</button>
+            <button id="btnPlayPause" class="play-btn" title="连续朗读 / 暂停 (Space)">
+              <span id="playBtnIcon">▶</span>
+              <span id="playBtnLabel">朗读</span>
+            </button>
+            <button id="btnNextSent" class="transport-step-btn" title="下一句 (→)">⏭</button>
+          </div>
+          <div id="ttsStatusText" class="tts-status" title="当前朗读进度">就绪</div>
+        </div>
+
+        <div class="player-zone-center">
+          <div class="bilingual-pill-group">
+            <button id="btnToggleZh" class="chip-toggle" title="显示或隐藏逐句中文译文 (快捷键 B)">译 双语</button>
+            <button id="btnBlurZh" class="chip-toggle chip-attached" title="译文毛玻璃防依赖遮罩，悬停显影 (快捷键 M)">👁️</button>
+          </div>
+          <button id="btnTogglePdfOrigin" class="chip-toggle hidden" title="左侧并排分屏查看原刊 PDF 页面与图表">📄 原刊</button>
+          <button id="btnToggleDictation" class="chip-toggle" title="开启逐句盲听与听写训练 (快捷键 D)">🎧 听写</button>
+          <button id="btnPracticeModal" class="chip-toggle" title="阅读理解快测与核心词造句 AI 批改">🎯 巩固</button>
+        </div>
+
+        <div class="player-zone-right">
+          <button type="button" id="btnAudioPopover" class="chip-toggle" title="倍速、声线、语音引擎、单句循环与跟读留白">
+            <span>🔊</span>
+            <span id="audioSpeedBadge">1.0x</span>
+            <span class="caret-sm">▾</span>
           </button>
-          <button id="btnNextSent" class="icon-btn" title="下一句 (→)">⏭</button>
-          <button id="btnLoopSent" class="chip-toggle" title="单句循环跟读 (Shadowing)">🔁 单句跟读</button>
-          <label class="speed-label" title="每读完一句自动留出静音间隔供你免动手开口复述">
-            <span>留白</span>
-            <select id="selectShadowGap">
-              <option value="0" selected>无留白</option>
-              <option value="auto_1">1.0x 句长</option>
-              <option value="auto_1_3">1.3x 句长</option>
-              <option value="fixed_3">3秒留白</option>
-            </select>
-          </label>
+          <button type="button" id="btnTypographyPopover" class="chip-toggle" title="主题、字号、行距与快捷键指南">Aa</button>
+          <button type="button" id="btnToggleArticleDone" class="chip-toggle" title="标记本文已精读完成">✓ 已学</button>
+          <button type="button" id="btnArticleMorePopover" class="icon-btn" title="导出双语讲义、切换上下篇与修改分类">⋯</button>
+          <button type="button" id="btnToggleTutorPane" class="icon-btn" title="收起或展开右侧外教栏 (快捷键 F)">◨</button>
         </div>
-
-        <div class="player-options">
-          <label class="speed-label" title="选择朗读引擎（推荐免Key无限多语种朗读，或在Gemini超额时自动平滑切换）">
-            <span>语音</span>
-            <select id="selectTtsEngine">
-              <option value="browser" selected>免Key多语种朗读 (Edge)</option>
-              <option value="auto">智能 (Gemini / 免Key回退)</option>
-              <option value="gemini">仅用 Gemini 原生 TTS</option>
-            </select>
-          </label>
-          <label class="speed-label" id="browserVoiceWrap" title="为当前文章语种选择专属浏览器声线（按语种自动记忆）">
-            <span>声线</span>
-            <select id="selectBrowserVoice">
-              <option value="">自动优选</option>
-            </select>
-          </label>
-          <label class="speed-label" title="朗读播放倍速">
-            <span>倍速</span>
-            <select id="selectSpeed">
-              <option value="0.8">0.8x 慢速精听</option>
-              <option value="0.9">0.9x</option>
-              <option value="1.0" selected>1.0x 原速</option>
-              <option value="1.15">1.15x</option>
-              <option value="1.3">1.3x 泛听</option>
-            </select>
-          </label>
-          <button id="btnToggleZh" class="chip-toggle" title="显示或隐藏逐句中文译文 (快捷键 B)">译 双语对照</button>
-          <button id="btnBlurZh" class="chip-toggle" title="毛玻璃遮罩中文防依赖，鼠标悬停或按住 Alt 显影 (快捷键 M)">👁️ 译文遮罩</button>
-          <button id="btnToggleDictation" class="chip-toggle" title="开启逐句盲听与听写纠错训练室 (快捷键 D)">🎧 精听听写</button>
-          <button id="btnTogglePdfOrigin" class="chip-toggle hidden" title="左侧并排分屏查看原刊 PDF 页面、插图与数据图表">📄 原刊分屏</button>
-          <button id="btnPracticeModal" class="chip-toggle" title="阅读理解快测与核心词造句 AI 批改">🎯 读后巩固</button>
-          <button id="btnExportArticleGuide" class="chip-toggle" title="导出本文完整双语精读讲义 (.md)">📤 导出讲义</button>
-          <button id="btnTypographyPopover" class="chip-toggle" title="字号、行距、暖羊皮纸主题与快捷键指南">Aa 排版</button>
-          <button id="btnToggleTutorPane" class="chip-toggle" title="折叠或展开右侧外教栏，进入沉浸宽屏阅读 (快捷键 F)">🧘 专注</button>
-          <button id="btnToggleArticleDone" class="chip-toggle" title="标记本文已精读完成">✓ 标为已学</button>
-          <button id="btnPrevArticle" class="icon-btn" title="切换上一篇文章">◀</button>
-          <button id="btnNextArticle" class="icon-btn" title="切换下一篇文章">▶</button>
-        </div>
-
-        <div id="ttsStatusText" class="tts-status">点击任意句子或按「朗读全文」开始</div>
       </div>
 
       <!-- Blind-Listening & Sentence Dictation Trainer -->
@@ -303,32 +263,29 @@
     <!-- Right Tutor Pane: Context-Aware Text & Voice Interruption Q&A -->
     <section class="tutor-pane">
       <div class="tutor-header">
-        <div>
-          <div class="tutor-title">🎓 Gemini 随身精读外教</div>
-          <div class="tutor-sub">点击句子、划选词组或随时语音打断提问</div>
-        </div>
-        <button id="btnClearChat" class="btn-link" title="清空当前文章对话">清空记录</button>
+        <div class="tutor-title">🎓 AI 随身精读外教</div>
+        <button id="btnClearChat" class="btn-link" title="清空当前文章对话">清空对话</button>
       </div>
 
       <!-- Current Anchor Sentence Banner -->
       <div class="anchor-card" id="anchorCard">
         <div class="anchor-header">
-          <span class="anchor-tag">📍 当前锚定句 <span id="anchorIndexLabel">#1</span></span>
+          <span class="anchor-tag">📍 锚定句 <span id="anchorIndexLabel">#1</span></span>
           <div class="anchor-header-btns">
-            <button id="btnPlayAnchor" class="btn-mini" title="单独朗读当前锚定句">🔊 读此句</button>
-            <button id="btnToggleShadowing" class="btn-mini" title="录音跟读对比并调用 AI 纠音评分">🎤 跟读评测</button>
+            <button id="btnPlayAnchor" class="btn-mini" title="单独朗读本句 (快捷键 R)">🔊 读本句</button>
+            <button id="btnToggleShadowing" class="btn-mini" title="录音跟读对比与 AI 纠音评分 (快捷键 S)">🎤 跟读</button>
           </div>
         </div>
-        <div id="anchorSentenceText" class="anchor-text">点击左侧任意原语句子即可锚定提问上下文</div>
+        <div id="anchorSentenceText" class="anchor-text">点击左侧任意句子即可锚定提问上下文</div>
         <div id="selectedPhraseRow" class="selected-phrase-row hidden">
-          <span>划选片段：</span>
+          <span>片段：</span>
           <strong id="selectedPhraseText"></strong>
           <button id="btnClearSelection" class="btn-clear-sel" title="取消片段限定">×</button>
         </div>
         <div class="quick-chips">
-          <button class="quick-chip" data-mode="grammar">📐 语法主干与从句拆解</button>
-          <button class="quick-chip" data-mode="meaning">🌍 句意与背景深读</button>
-          <button class="quick-chip" data-mode="vocab">✍️ 地道词汇与仿写</button>
+          <button class="quick-chip" data-mode="grammar">📐 语法拆解</button>
+          <button class="quick-chip" data-mode="meaning">🌍 句意背景</button>
+          <button class="quick-chip" data-mode="vocab">✍️ 词汇仿写</button>
         </div>
 
         <!-- AI Shadowing & Pronunciation Studio -->
@@ -337,9 +294,9 @@
             <button type="button" id="btnShadowRecord" class="btn btn-primary btn-sm">🎙️ 开始跟读</button>
             <button type="button" id="btnShadowPlayOrig" class="btn btn-outline btn-sm">🔊 原音</button>
             <button type="button" id="btnShadowPlayMine" class="btn btn-outline btn-sm" disabled>🗣️ 我的录音</button>
-            <button type="button" id="btnShadowAiEval" class="btn btn-outline btn-sm" disabled>✨ AI 纠音评分</button>
+            <button type="button" id="btnShadowAiEval" class="btn btn-outline btn-sm" disabled>✨ AI 纠音</button>
           </div>
-          <div id="shadowStatusHint" class="muted-small">点击「开始跟读」朗读上方锚定句，录完可对比原音并由 AI 逐词纠音打分</div>
+          <div id="shadowStatusHint" class="muted-small">朗读上方锚定句，录完可对比原音并由 AI 逐词纠音打分</div>
           <div id="shadowEvalResult" class="shadow-eval-card hidden"></div>
         </div>
       </div>
@@ -347,52 +304,49 @@
       <!-- Chat Messages List -->
       <div id="chatMessages" class="chat-messages"></div>
 
-      <!-- Voice Interruption & Text Input Footer -->
+      <!-- Unified Modern Voice & Text Composer Footer -->
       <div class="tutor-input-area">
-        <!-- Voice Interruption Bar -->
-        <div class="voice-interrupt-row">
-          <button id="btnVoiceInterrupt" class="voice-btn" title="随时暂停朗读并用麦克风提问 (快捷键 Alt+V)">
-            <span id="voiceBtnIcon">🎙️</span>
-            <span id="voiceBtnText">语音打断提问 (Alt+V)</span>
-          </button>
-          <button id="btnResumeReading" class="resume-btn hidden" title="答疑完毕，继续刚才的原文朗读">
-            ▶ 继续读原文
-          </button>
-        </div>
+        <button id="btnResumeReading" class="resume-banner-btn hidden" title="答疑完毕，继续刚才的原文朗读">
+          ▶ 继续刚才的原文朗读
+        </button>
 
         <!-- Live Recording Meter (shown while recording) -->
         <div id="recordingBar" class="recording-bar hidden">
           <div class="rec-dot"></div>
-          <span class="rec-hint">正在聆听（中文/英文/原文语种均可）… 讲完再点一次发送</span>
+          <span class="rec-hint">正在聆听… 讲完再点一次麦克风发送</span>
           <div class="meter-track"><div id="meterFill" class="meter-fill"></div></div>
           <button id="btnCancelRec" class="btn-mini-cancel">取消</button>
         </div>
 
-        <!-- Text Question Form -->
-        <form id="questionForm" class="question-form">
+        <!-- Unified Composer Form -->
+        <form id="questionForm" class="composer-box">
+          <button type="button" id="btnVoiceInterrupt" class="composer-mic-btn" title="随时暂停朗读并语音提问 (快捷键 Alt+V)">
+            <span id="voiceBtnIcon">🎙️</span>
+            <span id="voiceBtnText" class="hidden">语音提问</span>
+          </button>
           <textarea
             id="questionInput"
-            rows="2"
-            placeholder="输入你的语法或内容疑问（Enter 发送，Shift+Enter 换行）…"
+            rows="1"
+            placeholder="提问语法与句意，或点 🎙️ 语音提问…"
           ></textarea>
-          <button type="submit" id="btnSendQuestion" class="send-btn">提问</button>
+          <button type="submit" id="btnSendQuestion" class="composer-send-btn" title="发送提问 (Enter)">发送</button>
         </form>
       </div>
     </section>
   </div>
 
-  <!-- Floating Text Selection Toolbar -->
+  <!-- Compact Floating Text Selection Toolbar -->
   <div id="selectionToolbar" class="selection-toolbar hidden">
-    <button data-sel-action="quickdict" title="弹出轻量级行内语境词卡（也可按住 Alt 单击任意单词）">📖 速查词卡</button>
-    <button data-sel-action="grammar">🧩 问语法结构</button>
-    <button data-sel-action="vocab">💡 问语境词义</button>
-    <button data-sel-action="speak">🔊 发音</button>
-    <button data-sel-action="save">⭐ 存生词本</button>
+    <button data-sel-action="quickdict" title="行内语境速查词卡 (Alt+单击单词)">📖 词卡</button>
+    <button data-sel-action="grammar" title="拆解句子语法结构">📐 语法</button>
+    <button data-sel-action="vocab" title="深度讲解语境词义">💡 词义</button>
+    <button data-sel-action="speak" title="朗读所选片段">🔊</button>
+    <button data-sel-action="save" title="存入生词本">⭐ 收藏</button>
     <span class="sel-divider"></span>
-    <button data-sel-action="hl-yellow" title="黄色高亮标记本句">🟡</button>
-    <button data-sel-action="hl-green" title="绿色高亮标记本句">🟢</button>
-    <button data-sel-action="hl-red" title="红色重点标记本句">🔴</button>
-    <button data-sel-action="note" title="为本句添加或编辑个人精读批注">📝 批注</button>
+    <button data-sel-action="hl-yellow" class="sel-swatch-btn" title="黄色高亮本句 (快捷键 1)"><span class="hl-dot yellow"></span></button>
+    <button data-sel-action="hl-green" class="sel-swatch-btn" title="绿色高亮本句 (快捷键 2)"><span class="hl-dot green"></span></button>
+    <button data-sel-action="hl-red" class="sel-swatch-btn" title="红色重点标记 (快捷键 3)"><span class="hl-dot red"></span></button>
+    <button data-sel-action="note" title="添加或修改本句个人批注">📝</button>
   </div>
 
   <!-- Floating In-Text Saved Vocabulary Popover -->
@@ -429,8 +383,61 @@
     </div>
   </div>
 
+  <!-- Floating Audio, Voice & Shadowing Settings Popover -->
+  <div id="audioSettingsPopover" class="studio-popover hidden">
+    <div class="popover-section-title">🔊 语音与跟读设置</div>
+    <div class="typo-row">
+      <span class="typo-label">朗读倍速</span>
+      <select id="selectSpeed" class="popover-select">
+        <option value="0.8">0.8x 慢速精听</option>
+        <option value="0.9">0.9x 稍慢</option>
+        <option value="1.0" selected>1.0x 标准原速</option>
+        <option value="1.15">1.15x 流畅</option>
+        <option value="1.3">1.3x 快速泛听</option>
+      </select>
+    </div>
+    <div class="typo-row">
+      <span class="typo-label">单句循环</span>
+      <button type="button" id="btnLoopSent" class="chip-toggle">🔁 单句循环跟读</button>
+    </div>
+    <div class="typo-row">
+      <span class="typo-label">跟读留白</span>
+      <select id="selectShadowGap" class="popover-select">
+        <option value="0" selected>无留白（连续播）</option>
+        <option value="auto_1">1.0x 句长静音</option>
+        <option value="auto_1_3">1.3x 句长静音</option>
+        <option value="fixed_3">固定 3 秒留白</option>
+      </select>
+    </div>
+    <div class="typo-row">
+      <span class="typo-label">语音引擎</span>
+      <select id="selectTtsEngine" class="popover-select">
+        <option value="browser" selected>免Key多语种朗读 (Edge)</option>
+        <option value="auto">智能 (Gemini / 免Key回退)</option>
+        <option value="gemini">仅用 Gemini 原生 TTS</option>
+      </select>
+    </div>
+    <div class="typo-row" id="browserVoiceWrap">
+      <span class="typo-label">语种声线</span>
+      <select id="selectBrowserVoice" class="popover-select">
+        <option value="">自动优选</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- Floating Article More Actions Popover -->
+  <div id="articleMorePopover" class="studio-popover studio-popover-menu hidden">
+    <button type="button" id="btnExportArticleGuide" class="popover-menu-item">📤 导出双语精读讲义 (.md)</button>
+    <button type="button" id="btnEditCurrentArticleMeta" class="popover-menu-item">🏷️ 修改分类、语种与难度星级</button>
+    <div class="popover-divider"></div>
+    <div class="popover-nav-pair">
+      <button type="button" id="btnPrevArticle" class="btn btn-outline btn-sm">◀ 上一篇</button>
+      <button type="button" id="btnNextArticle" class="btn btn-outline btn-sm">下一篇 ▶</button>
+    </div>
+  </div>
+
   <!-- Floating Typography, Sepia Theme, Focus & Shortcuts Popover -->
-  <div id="typographyPopover" class="typography-popover hidden">
+  <div id="typographyPopover" class="studio-popover typography-popover hidden">
     <div class="typo-row">
       <span class="typo-label">阅读主题</span>
       <div class="typo-seg">
