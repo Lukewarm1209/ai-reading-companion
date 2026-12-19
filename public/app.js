@@ -2519,8 +2519,48 @@
     });
   }
 
+  // Client Presence Heartbeat for Automatic Background Server Shutdown
+  function initClientPresenceHeartbeat() {
+    const clientId =
+      window.crypto && typeof window.crypto.randomUUID === "function"
+        ? window.crypto.randomUUID()
+        : "c_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
+    let hasSentLeave = false;
+
+    const sendPing = () => {
+      hasSentLeave = false;
+      fetch(`/api/client/ping?clientId=${encodeURIComponent(clientId)}`, {
+        method: "POST",
+        keepalive: true,
+      }).catch(() => {});
+    };
+
+    const sendLeave = () => {
+      if (hasSentLeave) return;
+      hasSentLeave = true;
+      const leaveUrl = `/api/client/leave?clientId=${encodeURIComponent(clientId)}`;
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(leaveUrl);
+      } else {
+        fetch(leaveUrl, { method: "POST", keepalive: true }).catch(() => {});
+      }
+    };
+
+    sendPing();
+    setInterval(sendPing, 15000);
+    window.addEventListener("pageshow", sendPing);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        sendPing();
+      }
+    });
+    window.addEventListener("pagehide", sendLeave);
+    window.addEventListener("beforeunload", sendLeave);
+  }
+
   // Bootstrap Application
   async function init() {
+    initClientPresenceHeartbeat();
     if (localStorage.getItem("econ_dark_mode") === "1") {
       document.body.classList.add("dark-mode");
       el.themeIcon.textContent = "☀️";

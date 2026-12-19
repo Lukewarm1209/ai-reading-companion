@@ -1,14 +1,16 @@
 param(
-    [ValidateSet("interactive", "start", "stop", "restart", "status", "setup", "open")]
-    [string]$Action = "interactive",
+    [ValidateSet("launch", "interactive", "start", "stop", "restart", "status", "setup", "open")]
+    [string]$Action = "launch",
     [int]$Port = 8765,
+    [switch]$AutoShutdown,
     [switch]$NoBrowser
 )
 
 $ErrorActionPreference = "Stop"
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
-$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $ScriptDir
 $ServerScript = Join-Path $RootDir "server.ps1"
 $DataDir = Join-Path $RootDir "data"
 $PidFile = Join-Path $DataDir "server.pid"
@@ -155,7 +157,7 @@ function Ensure-AntigravityCli([switch]$AllowInteractiveLogin) {
             Write-Host "Antigravity CLI sign-in succeeded!" -ForegroundColor Green
             return @{ ready = $true; mode = "agy_cli"; agyPath = $agyPath }
         }
-        Write-Host "Warning: Sign-in was not completed. You can retry via option [4]." -ForegroundColor Yellow
+        Write-Host "Warning: Sign-in was not completed." -ForegroundColor Yellow
     }
 
     return @{ ready = $false; mode = "agy_cli_unauthenticated"; agyPath = $agyPath }
@@ -183,37 +185,23 @@ function Get-ReaderStatus {
     $activePid = if ($running -and $health.pid) { [int]$health.pid } else { $recordedPid }
     $agAvail = if ($running -and $null -ne $health.antigravityAvailable) { [bool]$health.antigravityAvailable } else { $false }
     $agMode = if ($running -and $health.antigravityMode) { [string]$health.antigravityMode } else { "unknown" }
+    $autoStop = if ($running -and $null -ne $health.autoShutdown) { [bool]$health.autoShutdown } else { $false }
     return @{
         running = $running
         pid = $activePid
         url = "$BaseUrl/"
         antigravityAvailable = $agAvail
         antigravityMode = $agMode
+        autoShutdown = $autoStop
     }
 }
 
 function Open-ReaderInBrowser {
-    $targetUrl = "$BaseUrl/"
-    # Prefer Microsoft Edge for the richest set of free neural multilingual TTS voices
-    $edgePaths = @(
-        "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
-    )
-    foreach ($ep in $edgePaths) {
-        if (Test-Path $ep -PathType Leaf) {
-            Start-Process -FilePath $ep -ArgumentList $targetUrl | Out-Null
-            return
-        }
-    }
-    $edgeCmd = Get-Command msedge -ErrorAction SilentlyContinue
-    if ($edgeCmd -and $edgeCmd.Source) {
-        Start-Process -FilePath $edgeCmd.Source -ArgumentList $targetUrl | Out-Null
-        return
-    }
-    Start-Process $targetUrl | Out-Null
+    # Respect the user's Windows system default browser (Chrome, Edge, etc.)
+    Start-Process "$BaseUrl/" | Out-Null
 }
 
-function Start-ReaderService([switch]$OpenBrowser) {
+function Start-ReaderService([switch]$OpenBrowser, [switch]$EnableAutoShutdown) {
     $st = Get-ReaderStatus
     if ($st.running) {
         Write-Host "Reader is already running at $($st.url) (PID $($st.pid), Antigravity=$($st.antigravityMode))." -ForegroundColor Green
@@ -227,15 +215,18 @@ function Start-ReaderService([switch]$OpenBrowser) {
     }
 
     Write-Host "Starting AI Reading Companion server on $BaseUrl ..." -ForegroundColor Cyan
-    $argsList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $ServerScript, "-Port", [string]$Port)
+    $argsList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", $ServerScript, "-Port", [string]$Port)
+    if ($EnableAutoShutdown) {
+        $argsList += "-AutoShutdown"
+    }
     $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argsList -WorkingDirectory $RootDir -RedirectStandardOutput $LogFile -RedirectStandardError $ErrLogFile -WindowStyle Hidden -PassThru
 
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 400
+        Start-Sleep -Milliseconds 350
         $check = Get-ReaderStatus
         if ($check.running) {
-            Write-Host "Reader started! URL: $($check.url) | PID: $($check.pid) | Antigravity: $($check.antigravityMode) (available=$($check.antigravityAvailable))" -ForegroundColor Green
+            Write-Host "Reader started! URL: $($check.url) | PID: $($check.pid) | Antigravity: $($check.antigravityMode) (available=$($check.antigravityAvailable)) | AutoStop: $($check.autoShutdown)" -ForegroundColor Green
             if ($OpenBrowser) { Open-ReaderInBrowser }
             return $true
         }
@@ -294,10 +285,10 @@ function Show-StatusSummary {
     $agyPath = Find-AgyExe
     Write-Host ""
     Write-Host "======================================================" -ForegroundColor Cyan
-    Write-Host "  AI Reading Companion - Unified Launcher & Manager" -ForegroundColor White
+    Write-Host "  AI Reading Companion - Service Manager" -ForegroundColor White
     Write-Host "======================================================" -ForegroundColor Cyan
     if ($st.running) {
-        Write-Host ("  Reader Server   : RUNNING  (PID {0})  {1}" -f $st.pid, $st.url) -ForegroundColor Green
+        Write-Host ("  Reader Server   : RUNNING  (PID {0}, AutoStop={1})  {2}" -f $st.pid, $st.autoShutdown, $st.url) -ForegroundColor Green
     } else {
         Write-Host "  Reader Server   : STOPPED" -ForegroundColor Yellow
     }
@@ -316,6 +307,28 @@ function Show-StatusSummary {
 Initialize-SystemProxyEnv
 
 switch ($Action) {
+    "launch" {
+        # Silent double-click flow: hide PowerShell completely and auto-exit when the Reader tab closes
+        $cur = Get-ReaderStatus
+        if ($cur.running) {
+            if (-not $NoBrowser) { Open-ReaderInBrowser }
+            exit 0
+        }
+
+        $hasSession = (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_LS_ADDRESS)) -and (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_CSRF_TOKEN))
+        if (-not $hasSession) {
+            $agy = Find-AgyExe
+            $signed = if ($agy) { Test-AgySignedIn $agy } else { $false }
+            if ((-not $agy -or -not $signed) -and -not $NoBrowser) {
+                # Only show a visible setup window if one-time Antigravity CLI install/sign-in is required
+                $setupProc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $MyInvocation.MyCommand.Path, "-Action", "setup") -WorkingDirectory $RootDir -PassThru
+                $setupProc.WaitForExit()
+            }
+        }
+
+        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown
+        exit $(if ($ok) { 0 } else { 1 })
+    }
     "setup" {
         $res = Ensure-AntigravityCli -AllowInteractiveLogin
         Write-Host ("SETUP_DONE ready=" + $res.ready + " mode=" + $res.mode + " agyPath=" + $res.agyPath)
@@ -332,7 +345,7 @@ switch ($Action) {
     }
     "start" {
         $null = Ensure-AntigravityCli
-        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser)
+        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown:$AutoShutdown
         exit $(if ($ok) { 0 } else { 1 })
     }
     "stop" {
@@ -342,26 +355,26 @@ switch ($Action) {
     "restart" {
         $null = Stop-ReaderService
         $null = Ensure-AntigravityCli
-        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser)
+        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown:$AutoShutdown
         exit $(if ($ok) { 0 } else { 1 })
     }
     "interactive" {
         $null = Ensure-AntigravityCli -AllowInteractiveLogin
         $cur = Get-ReaderStatus
         if (-not $cur.running) {
-            $null = Start-ReaderService -OpenBrowser:(-not $NoBrowser)
+            $null = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown:$AutoShutdown
         } elseif (-not $NoBrowser) {
             Open-ReaderInBrowser
         }
 
         while ($true) {
             Show-StatusSummary
-            Write-Host "  [1] Open Reader in Browser (Edge recommended)"
+            Write-Host "  [1] Open Reader in Browser"
             Write-Host "  [2] Restart Reader & Refresh Antigravity Status"
             Write-Host "  [3] Stop Reader Service"
             Write-Host "  [4] Antigravity Sign-In / Re-check (agy login)"
             Write-Host "  [5] View Recent Server Logs"
-            Write-Host "  [0] Exit Panel (keeps background server running)"
+            Write-Host "  [0] Exit Panel"
             Write-Host ""
             $choice = (Read-Host "Select an option [0-5]").Trim()
             switch ($choice) {
@@ -369,7 +382,7 @@ switch ($Action) {
                 "2" {
                     $null = Stop-ReaderService
                     $null = Ensure-AntigravityCli
-                    $null = Start-ReaderService
+                    $null = Start-ReaderService -EnableAutoShutdown:$AutoShutdown
                     try { $null = Invoke-RestMethod -Uri "$BaseUrl/api/antigravity/status?refresh=1" -Method GET -TimeoutSec 10 } catch {}
                 }
                 "3" { $null = Stop-ReaderService }

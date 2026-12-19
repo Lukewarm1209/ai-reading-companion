@@ -2,7 +2,8 @@
 pdfs/
 data/
 
-# OS and editor artifacts
+# OS, shortcut, and editor artifacts
+*.lnk
 .DS_Store
 Thumbs.db
 *.log

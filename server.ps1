@@ -1,6 +1,8 @@
 ﻿param(
     [int]$Port = 8765,
-    [switch]$OpenBrowser
+    [switch]$OpenBrowser,
+    [switch]$AutoShutdown,
+    [int]$IdleGraceSeconds = 6
 )
 
 $ErrorActionPreference = "Stop"
@@ -399,11 +401,67 @@ $Listener.Prefixes.Add($Prefix)
 $Listener.Start()
 [System.IO.File]::WriteAllText($PidFile, [string]$PID, $Utf8NoBom)
 $ShouldStop = $false
+$ActiveClients = @{}
+$SawAnyClient = $false
+$EmptySinceUtc = $null
+$StartupUtc = [DateTime]::UtcNow
+
+function Get-ClientIdFromRequest($Request) {
+    $cid = $Request.QueryString["clientId"]
+    if (-not [string]::IsNullOrWhiteSpace($cid)) {
+        return $cid.Trim()
+    }
+    try {
+        $rawBytes = Read-RequestBytes $Request
+        if ($rawBytes -and $rawBytes.Length -gt 0) {
+            $obj = $JsonSerializer.DeserializeObject($Utf8NoBom.GetString($rawBytes))
+            $bodyCid = [string](Get-DictValue $obj "clientId" "")
+            if (-not [string]::IsNullOrWhiteSpace($bodyCid)) { return $bodyCid.Trim() }
+        }
+    } catch {}
+    return "default"
+}
+
+function Test-ShouldAutoShutdown {
+    if (-not $AutoShutdown) { return $false }
+    $now = [DateTime]::UtcNow
+    # Prune stale clients after 150s so Chromium 60s background-tab throttling never triggers false exits
+    foreach ($k in @($ActiveClients.Keys)) {
+        if (($now - $ActiveClients[$k]).TotalSeconds -gt 150) {
+            $ActiveClients.Remove($k)
+        }
+    }
+    # Never shut down while an Antigravity parsing/Q&A job is still active
+    if ($AntigravityJobs.Count -gt 0) {
+        $script:EmptySinceUtc = $null
+        return $false
+    }
+    if ($script:SawAnyClient) {
+        if ($ActiveClients.Count -eq 0) {
+            if ($null -eq $script:EmptySinceUtc) {
+                $script:EmptySinceUtc = $now
+                return $false
+            }
+            if (($now - $script:EmptySinceUtc).TotalSeconds -ge $IdleGraceSeconds) {
+                return $true
+            }
+        } else {
+            $script:EmptySinceUtc = $null
+        }
+    } else {
+        # Safety exit if browser fails to connect within 60 seconds after hidden launch
+        if (($now - $StartupUtc).TotalSeconds -ge 60) {
+            return $true
+        }
+    }
+    return $false
+}
 
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host "  AI Reading Companion started!" -ForegroundColor Green
 Write-Host "  URL:      $Prefix" -ForegroundColor Yellow
 Write-Host "  PID:      $PID" -ForegroundColor Gray
+Write-Host "  AutoStop: $AutoShutdown" -ForegroundColor Gray
 Write-Host "  Data Dir: $DataDir" -ForegroundColor Gray
 Write-Host "  Press Ctrl+C to stop the server." -ForegroundColor Gray
 Write-Host "======================================================" -ForegroundColor Cyan
@@ -412,9 +470,22 @@ if ($OpenBrowser) {
     Start-Process $Prefix
 }
 
+$pendingAsync = $null
 try {
     while ($Listener.IsListening -and -not $ShouldStop) {
-        $Context = $Listener.GetContext()
+        if ($null -eq $pendingAsync) {
+            $pendingAsync = $Listener.BeginGetContext($null, $null)
+        }
+        if (-not $pendingAsync.AsyncWaitHandle.WaitOne(1000)) {
+            if (Test-ShouldAutoShutdown) {
+                Write-Host "No active Reader clients remaining. Shutting down automatically..." -ForegroundColor Yellow
+                $ShouldStop = $true
+                break
+            }
+            continue
+        }
+        $Context = $Listener.EndGetContext($pendingAsync)
+        $pendingAsync = $null
         $Req = $Context.Request
         $Res = $Context.Response
         $Method = $Req.HttpMethod.ToUpperInvariant()
@@ -424,6 +495,27 @@ try {
             if ($Path -eq "/api/open-browser" -and $Method -eq "POST") {
                 Start-Process $Prefix
                 Send-Json $Res '{"ok":true}'
+                continue
+            }
+
+            if ($Path -eq "/api/client/ping" -and $Method -eq "POST") {
+                $cid = Get-ClientIdFromRequest $Req
+                $ActiveClients[$cid] = [DateTime]::UtcNow
+                $SawAnyClient = $true
+                $EmptySinceUtc = $null
+                Send-Json $Res ("{`"ok`":true,`"activeClients`":$($ActiveClients.Count)}")
+                continue
+            }
+
+            if ($Path -eq "/api/client/leave" -and $Method -eq "POST") {
+                $cid = Get-ClientIdFromRequest $Req
+                if ($ActiveClients.ContainsKey($cid)) {
+                    $ActiveClients.Remove($cid)
+                }
+                if ($ActiveClients.Count -eq 0 -and $SawAnyClient) {
+                    $EmptySinceUtc = [DateTime]::UtcNow
+                }
+                Send-Json $Res ("{`"ok`":true,`"activeClients`":$($ActiveClients.Count)}")
                 continue
             }
 
@@ -441,7 +533,8 @@ try {
                 $escapedDir = $DataDir.Replace('\', '\\')
                 $agHealth = Get-AntigravityBackendStatus
                 $agAvailStr = if ($agHealth.available) { "true" } else { "false" }
-                Send-Json $Res "{`"ok`":true,`"port`":$Port,`"pid`":$PID,`"dataDir`":`"$escapedDir`",`"antigravityAvailable`":$agAvailStr,`"antigravityMode`":`"$($agHealth.mode)`"}"
+                $autoStopStr = if ($AutoShutdown) { "true" } else { "false" }
+                Send-Json $Res "{`"ok`":true,`"port`":$Port,`"pid`":$PID,`"dataDir`":`"$escapedDir`",`"antigravityAvailable`":$agAvailStr,`"antigravityMode`":`"$($agHealth.mode)`",`"autoShutdown`":$autoStopStr,`"activeClients`":$($ActiveClients.Count)}"
                 continue
             }
 
@@ -566,9 +659,9 @@ try {
                 $agStatus = Get-AntigravityBackendStatus
                 if (-not $agStatus.available) {
                     $errMsg = if ($agStatus.mode -eq "agy_cli_unauthenticated") {
-                        "Antigravity CLI is installed but not signed in. Please run AI-Reader.bat (option 4) or run 'agy login' to sign in."
+                        "Antigravity CLI is installed but not signed in. Please run scripts\manage-reader.ps1 -Action setup or 'agy login' to sign in."
                     } else {
-                        "Antigravity service is unavailable. Please launch via AI-Reader.bat (auto-installs Antigravity CLI) or start from inside Antigravity."
+                        "Antigravity service is unavailable. Please launch via the AI Reader shortcut (auto-installs Antigravity CLI) or start from inside Antigravity."
                     }
                     $escErr = ($errMsg -replace '\\', '\\\\' -replace '"', '\"')
                     Send-Json $Res "{`"ok`":false,`"error`":`"$escErr`"}" 503

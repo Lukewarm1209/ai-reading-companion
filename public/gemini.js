@@ -230,9 +230,9 @@ window.GeminiService = (function () {
       const avail = await checkAntigravityStatus(true);
       if (!avail) {
         if (antigravityMode === "agy_cli_unauthenticated") {
-          throw new Error("检测到已安装 Antigravity CLI，但尚未登录。请双击根目录 AI-Reader.bat 选择 [4] 完成登录，或切换为 Gemini API Key 模式。");
+          throw new Error("检测到已安装 Antigravity CLI，但尚未登录。请运行 scripts\\manage-reader.ps1 -Action setup 或执行 agy login 完成登录，也可切换为 Gemini API Key 模式。");
         }
-        throw new Error("当前未检测到可用的 Antigravity 服务。请双击根目录 AI-Reader.bat 自动配置 Antigravity CLI，或切换为 Gemini API Key 模式。");
+        throw new Error("当前未检测到可用的 Antigravity 服务。请双击根目录 AI Reader 启动器自动配置 Antigravity CLI，或切换为 Gemini API Key 模式。");
       }
       const ping = await runAntigravityJob({
         taskType: "ask",
