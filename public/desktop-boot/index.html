@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Reading Companion</title>
+  <style>
+    :root {
+      --bg: #f6f3ec;
+      --card: #fffdf8;
+      --border: #e5dfd2;
+      --text: #1f242b;
+      --muted: #666c75;
+      --accent: #3d6b5e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #181a1f;
+        --card: #21252d;
+        --border: #323742;
+        --text: #e7ebf0;
+        --muted: #98a2b3;
+        --accent: #5fa08c;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .boot-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 30px 38px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+      max-width: 420px;
+      width: 90%;
+    }
+    .boot-badge {
+      display: inline-block;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .boot-title {
+      font-size: 20px;
+      font-weight: 650;
+      margin: 0 0 8px;
+    }
+    .boot-sub {
+      font-size: 13.5px;
+      color: var(--muted);
+      margin: 0 0 20px;
+      line-height: 1.5;
+    }
+    .spinner {
+      width: 28px;
+      height: 28px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      margin: 0 auto;
+      animation: spin 0.85s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="boot-card">
+    <div class="boot-badge">AI Reader Desktop</div>
+    <h1 class="boot-title">AI Reading Companion</h1>
+    <p class="boot-sub">正在启动本地伴读引擎与 Edge 神经语音服务…</p>
+    <div class="spinner" aria-label="Loading"></div>
+  </div>
+</body>
+</html>

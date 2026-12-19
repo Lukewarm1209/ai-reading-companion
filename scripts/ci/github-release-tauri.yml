@@ -1,0 +1,51 @@
+# Cross-platform Tauri v2 Desktop Release CI Workflow Template.
+# Copy to .github/workflows/release-desktop.yml after enabling the GitHub 'workflow' scope.
+name: Build Tauri v2 Desktop Releases
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: ai-reader-windows-x64
+          - os: macos-14
+            artifact_name: ai-reader-macos-arm64
+          - os: macos-13
+            artifact_name: ai-reader-macos-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Windows Native Binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-desktop-win.ps1 -SkipShortcutRefresh
+
+      - name: Build macOS Native App & DMG
+        if: runner.os == 'macOS'
+        run: bash ./scripts/macos/build-desktop.sh --dmg
+
+      - name: Upload Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: .runtime/desktop/*

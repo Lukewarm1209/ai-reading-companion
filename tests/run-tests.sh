@@ -35,5 +35,5 @@ for sf in "$ROOT_DIR"/scripts/macos/*.sh "$SCRIPT_DIR"/run-tests.sh; do
 done
 echo "  [PASS] All shell scripts passed bash -n"
 
-echo "[2/2] Python stdlib unittest suite (test_server_mac.py)..."
-AI_READER_TEST_PORT="$PORT" AI_READER_TEST_LIVE_AI="$LIVE_AI" python3 "$SCRIPT_DIR/test_server_mac.py"
+echo "[2/2] Unified Python stdlib unittest suite (test_backend.py)..."
+AI_READER_TEST_PORT="$PORT" AI_READER_TEST_LIVE_AI="$LIVE_AI" python3 "$SCRIPT_DIR/test_backend.py"

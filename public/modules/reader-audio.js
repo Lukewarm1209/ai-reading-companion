@@ -541,6 +541,30 @@ export function getSentenceCacheKey(articleId, sentIdx) {
   return `${articleId}_s${sentIdx}`;
 }
 
+function revokeOwnedBlobSrc(audioEl) {
+  if (audioEl?._ownedBlobUrl) {
+    try { URL.revokeObjectURL(audioEl._ownedBlobUrl); } catch {}
+    audioEl._ownedBlobUrl = "";
+  }
+}
+
+function assignOwnedBlobSrc(audioEl, blob) {
+  revokeOwnedBlobSrc(audioEl);
+  const url = URL.createObjectURL(blob);
+  audioEl._ownedBlobUrl = url;
+  audioEl.src = url;
+  return url;
+}
+
+function resetAudioEl(audioEl) {
+  if (!audioEl) return;
+  audioEl.ontimeupdate = null;
+  audioEl.onended = null;
+  audioEl.onerror = null;
+  audioEl.pause();
+  revokeOwnedBlobSrc(audioEl);
+}
+
 export function unlockAudioElements() {
   if (state.audioGestureUnlocked) return;
   state.audioGestureUnlocked = true;
@@ -549,7 +573,7 @@ export function unlockAudioElements() {
       a.src = SILENT_WAV_DATA_URI;
       const p = a.play();
       if (p && typeof p.then === "function") {
-        p.then(() => a.pause()).catch(() => {});
+        p.then(() => { if (a.src === SILENT_WAV_DATA_URI) a.pause(); }).catch(() => {});
       }
     } catch {}
   }
@@ -600,13 +624,67 @@ export function saveVoicePrefForLang(langCode, voiceName) {
     delete prefs[key];
   }
   localStorage.setItem(VOICE_PREF_STORAGE_KEY, JSON.stringify(prefs));
+  state.edgePrefetchedKeys.clear();
+}
+
+export async function ensureEdgeVoicesLoaded() {
+  if (state.edgeVoicesLoaded || state.edgeVoicesLoading) return state.edgeNeuralVoices;
+  state.edgeVoicesLoading = true;
+  try {
+    const res = await fetch("/api/edge-tts/voices");
+    if (res.ok) {
+      const data = await res.json();
+      if (data && Array.isArray(data.voices) && data.voices.length > 0) {
+        state.edgeNeuralVoices = data.voices.map((v) => ({
+          name: String(v.friendlyName || v.shortName || ""),
+          shortName: String(v.shortName || ""),
+          lang: String(v.locale || "en-GB"),
+          gender: String(v.gender || ""),
+          isEdgeBackend: true,
+        }));
+        state.edgeVoicesLoaded = true;
+      }
+    }
+  } catch {
+    // Keep browser/offline voices available when network or backend catalog is unreachable
+  } finally {
+    state.edgeVoicesLoading = false;
+    populateBrowserVoicePicker();
+  }
+  return state.edgeNeuralVoices;
+}
+
+function getMergedSpeechVoices() {
+  const browserVoices = window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
+  const merged = [];
+  const seenNames = new Set();
+  for (const v of state.edgeNeuralVoices || []) {
+    if (!v || !v.name) continue;
+    const key = v.name.toLowerCase();
+    if (!seenNames.has(key)) {
+      seenNames.add(key);
+      merged.push(v);
+    }
+  }
+  for (const bv of browserVoices) {
+    if (!bv || !bv.name) continue;
+    const key = bv.name.toLowerCase();
+    if (!seenNames.has(key)) {
+      seenNames.add(key);
+      merged.push(bv);
+    }
+  }
+  return merged;
 }
 
 export function populateBrowserVoicePicker() {
   if (!el.selectBrowserVoice) return;
+  if (!state.edgeVoicesLoaded && !state.edgeVoicesLoading) {
+    ensureEdgeVoicesLoaded();
+  }
   const langCode = String(state.currentArticle?.lang || "en-GB").trim();
   const base = langCode.split(/[-_]/)[0].toLowerCase();
-  const allVoices = window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
+  const allVoices = getMergedSpeechVoices();
   const matching = allVoices.filter(
     (v) => String(v.lang || "").split(/[-_]/)[0].toLowerCase() === base
   );
@@ -614,6 +692,9 @@ export function populateBrowserVoicePicker() {
     const aExact = String(a.lang || "").replace("_", "-").toLowerCase() === langCode.toLowerCase() ? 0 : 1;
     const bExact = String(b.lang || "").replace("_", "-").toLowerCase() === langCode.toLowerCase() ? 0 : 1;
     if (aExact !== bExact) return aExact - bExact;
+    const aEdge = a.isEdgeBackend ? 0 : 1;
+    const bEdge = b.isEdgeBackend ? 0 : 1;
+    if (aEdge !== bEdge) return aEdge - bEdge;
     const aNeural = NEURAL_VOICE_RE.test(a.name) ? 0 : 1;
     const bNeural = NEURAL_VOICE_RE.test(b.name) ? 0 : 1;
     if (aNeural !== bNeural) return aNeural - bNeural;
@@ -634,8 +715,9 @@ export function populateBrowserVoicePicker() {
       })
       .join("");
 
-  if (savedName && pool.some((v) => v.name === savedName)) {
-    el.selectBrowserVoice.value = savedName;
+  const matchedSaved = pool.find((v) => v.name === savedName || (v.shortName && v.shortName === savedName));
+  if (matchedSaved) {
+    el.selectBrowserVoice.value = matchedSaved.name;
   } else {
     el.selectBrowserVoice.value = "";
   }
@@ -651,7 +733,7 @@ export function pickPreferredBrowserVoice(voices, targetLang) {
   const prefs = getSavedVoicePrefs();
   const preferredName = prefs[norm.toLowerCase()] || prefs[base];
   if (preferredName) {
-    const userChosen = voices.find((v) => v.name === preferredName);
+    const userChosen = voices.find((v) => v.name === preferredName || (v.shortName && v.shortName === preferredName));
     if (userChosen) return userChosen;
   }
 
@@ -659,12 +741,79 @@ export function pickPreferredBrowserVoice(voices, targetLang) {
   const baseMatch = (v) => String(v.lang || "").split(/[-_]/)[0].toLowerCase() === base;
 
   return (
+    voices.find((v) => exactMatch(v) && v.isEdgeBackend) ||
     voices.find((v) => exactMatch(v) && NEURAL_VOICE_RE.test(v.name)) ||
     voices.find((v) => exactMatch(v)) ||
+    voices.find((v) => baseMatch(v) && v.isEdgeBackend) ||
     voices.find((v) => baseMatch(v) && NEURAL_VOICE_RE.test(v.name)) ||
     voices.find((v) => baseMatch(v)) ||
     voices[0]
   );
+}
+
+function resolveVoiceSelectionForLang(langCode) {
+  const norm = String(langCode || "en-GB").trim();
+  const base = norm.split(/[-_]/)[0].toLowerCase();
+  const prefs = getSavedVoicePrefs();
+  const savedName = prefs[norm.toLowerCase()] || prefs[base] || "";
+  if (!savedName) return { voiceId: "", localOsVoice: null };
+  const merged = getMergedSpeechVoices();
+  const matched = merged.find((v) => v.name === savedName || (v.shortName && v.shortName === savedName));
+  if (matched?.isEdgeBackend) return { voiceId: matched.shortName || matched.name, localOsVoice: null };
+  if (matched && !/Online\s*\(Natural\)|Neural/i.test(matched.name || "")) {
+    return { voiceId: "", localOsVoice: matched };
+  }
+  return { voiceId: savedName, localOsVoice: null };
+}
+
+export function prefetchEdgeSentence(sentIdx) {
+  if (!state.currentArticle || sentIdx < 0 || sentIdx >= state.flatSentences.length) return;
+  const text = String(state.flatSentences[sentIdx]?.en || "").trim();
+  if (!text) return;
+  const langCode = String(state.currentArticle?.lang || "en-GB").trim();
+  const { voiceId, localOsVoice } = resolveVoiceSelectionForLang(langCode);
+  if (localOsVoice) return;
+  const cacheKey = getSentenceCacheKey(state.currentArticle.id, sentIdx);
+  const inflightKey = `${cacheKey}|${voiceId}`;
+  if (state.edgePrefetchInFlight.has(inflightKey) || state.edgePrefetchedKeys.has(inflightKey)) return;
+
+  state.edgePrefetchInFlight.add(inflightKey);
+  fetch("/api/edge-tts/synthesize", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, voice: voiceId, lang: langCode, cacheKey }),
+  })
+    .then((res) => {
+      if (res.ok) { state.edgePrefetchedKeys.add(inflightKey); return res.arrayBuffer(); }
+      return null;
+    })
+    .catch(() => {})
+    .finally(() => { state.edgePrefetchInFlight.delete(inflightKey); });
+}
+
+function speakViaWebSpeechFallback(text, rate, langCode, chosenVoice, myToken, onEnded, onError) {
+  window.speechSynthesis.cancel();
+  // Keep steady sentence-level highlight without flashing word-level red highlights for eye comfort
+  const utter = new SpeechSynthesisUtterance(text);
+  if (chosenVoice && !chosenVoice.isEdgeBackend) {
+    utter.voice = chosenVoice;
+    utter.lang = chosenVoice.lang;
+  } else {
+    utter.lang = langCode;
+  }
+  utter.rate = rate || 1.0;
+  utter.onend = () => {
+    if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
+    clearActiveKaraoke();
+    onEnded();
+  };
+  utter.onerror = (ev) => {
+    if (ev.error === "canceled" || ev.error === "interrupted") return;
+    if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
+    clearActiveKaraoke();
+    onError(new Error("浏览器语音朗读出错: " + (ev.error || "unknown")));
+  };
+  window.speechSynthesis.speak(utter);
 }
 
 export async function speakViaLocalEngine(
@@ -675,40 +824,62 @@ export async function speakViaLocalEngine(
   myToken,
   onEnded,
   onError,
-  karaokeSentIdx = -1
+  karaokeSentIdx = -1,
+  cacheKey = ""
 ) {
   const langCode = String(
     typeof targetLang === "boolean" ? (targetLang ? "zh-CN" : "en-GB") : targetLang || "en-GB"
   ).trim();
-  const voices =
+  const browserVoices =
     !navigator.webdriver && window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
-  if (voices.length > 0) {
-    window.speechSynthesis.cancel();
-    // Keep steady sentence-level highlight without flashing word-level red highlights for eye comfort
-    const utter = new SpeechSynthesisUtterance(text);
-    const chosenVoice = pickPreferredBrowserVoice(voices, langCode);
-    if (chosenVoice) {
-      utter.voice = chosenVoice;
-      utter.lang = chosenVoice.lang;
-    } else {
-      utter.lang = langCode;
-    }
-    utter.rate = rate || 1.0;
-    utter.onend = () => {
+  const { voiceId, localOsVoice } = resolveVoiceSelectionForLang(langCode);
+
+  // Honor explicit non-Edge OS voice choice only when user explicitly saved a local SpeechSynthesis voice
+  if (localOsVoice && !navigator.webdriver) {
+    speakViaWebSpeechFallback(text, rate, langCode, localOsVoice, myToken, onEnded, onError);
+    return;
+  }
+
+  // Primary free engine: Microsoft Edge Online (Natural) Neural TTS via local Python sidecar with disk cache
+  try {
+    const res = await fetch("/api/edge-tts/synthesize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, voice: voiceId, lang: langCode, cacheKey }),
+    });
+    if (!res.ok) throw new Error("Edge 神经语音服务返回 HTTP " + res.status);
+    const blob = await res.blob();
+    if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
+    assignOwnedBlobSrc(targetAudioEl, blob);
+    targetAudioEl.playbackRate = rate || 1.0;
+    targetAudioEl.onerror = null;
+    targetAudioEl.onended = () => {
+      revokeOwnedBlobSrc(targetAudioEl);
       if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
       clearActiveKaraoke();
       onEnded();
     };
-    utter.onerror = (ev) => {
-      if (ev.error === "canceled" || ev.error === "interrupted") return;
+    await targetAudioEl.play();
+    targetAudioEl.onerror = () => {
+      revokeOwnedBlobSrc(targetAudioEl);
       if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
       clearActiveKaraoke();
-      onError(new Error("浏览器语音朗读出错: " + (ev.error || "unknown")));
+      onError(new Error("音频解码播放失败"));
     };
-    window.speechSynthesis.speak(utter);
+    return;
+  } catch {
+    revokeOwnedBlobSrc(targetAudioEl);
+    if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
+  }
+
+  // Offline fallback 1: browser Web Speech API when voices are available
+  if (browserVoices.length > 0 && !navigator.webdriver) {
+    const fallbackVoice = pickPreferredBrowserVoice(browserVoices, langCode);
+    speakViaWebSpeechFallback(text, rate, langCode, fallbackVoice, myToken, onEnded, onError);
     return;
   }
 
+  // Offline fallback 2: OS local SAPI / macOS say WAV synthesis
   try {
     const res = await fetch("/api/local-tts", {
       method: "POST",
@@ -718,15 +889,19 @@ export async function speakViaLocalEngine(
     if (!res.ok) throw new Error("本地语音服务返回 HTTP " + res.status);
     const blob = await res.blob();
     if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
-    const url = URL.createObjectURL(blob);
-    targetAudioEl.src = url;
+    assignOwnedBlobSrc(targetAudioEl, blob);
     targetAudioEl.playbackRate = rate || 1.0;
+    targetAudioEl.onerror = null;
     targetAudioEl.onended = () => {
-      URL.revokeObjectURL(url);
+      revokeOwnedBlobSrc(targetAudioEl);
+      if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
+      clearActiveKaraoke();
       onEnded();
     };
     await targetAudioEl.play();
   } catch (err) {
+    revokeOwnedBlobSrc(targetAudioEl);
+    if (myToken !== undefined && myToken !== state.playbackSessionToken) return;
     onError(err);
   }
 }
@@ -735,9 +910,8 @@ export function stopAllPlayback() {
   state.playbackSessionToken++;
   state.isPlayingArticle = false;
   clearActiveKaraoke();
-  state.articleAudio.ontimeupdate = null;
-  state.articleAudio.pause();
-  state.tutorAudio.pause();
+  resetAudioEl(state.articleAudio);
+  resetAudioEl(state.tutorAudio);
   if (window.speechSynthesis) {
     window.speechSynthesis.cancel();
   }
@@ -756,15 +930,15 @@ export function pauseForInterruption() {
   el.ttsStatusText.textContent = "已暂停朗读 · 等待你提问";
 }
 
-export async function playSentenceAt(idx, continuous = true) {
+export async function playSentenceAt(idx, continuous = true, rateOverride = null) {
   if (!state.currentArticle || !state.flatSentences[idx]) return;
   unlockAudioElements();
   const engineMode = el.selectTtsEngine ? el.selectTtsEngine.value : "auto";
   const useLocal = shouldUseBrowserTts();
   if (!useLocal && !requireApiKeyOrOpenSettings()) return;
 
-  state.tutorAudio.pause();
-  state.articleAudio.ontimeupdate = null;
+  resetAudioEl(state.articleAudio);
+  resetAudioEl(state.tutorAudio);
   if (window.speechSynthesis) window.speechSynthesis.cancel();
 
   const myToken = ++state.playbackSessionToken;
@@ -775,7 +949,7 @@ export async function playSentenceAt(idx, continuous = true) {
   updateAnchorSentenceUI(idx, true);
 
   const sent = state.flatSentences[idx];
-  const rate = parseFloat(el.selectSpeed.value) || 1.0;
+  const rate = typeof rateOverride === "number" && rateOverride > 0 ? rateOverride : parseFloat(el.selectSpeed.value) || 1.0;
   state.lastSentenceStartMs = Date.now();
 
   const handleArticleEndOrNextQueue = async () => {
@@ -820,7 +994,11 @@ export async function playSentenceAt(idx, continuous = true) {
   const handleSentenceFinished = async () => {
     if (myToken !== state.playbackSessionToken) return;
     state.articleAudio.ontimeupdate = null;
-    state.lastSentenceDurationMs = Math.max(1400, Math.min(16000, Date.now() - state.lastSentenceStartMs));
+    const audioDurMs =
+      Number.isFinite(state.articleAudio.duration) && state.articleAudio.duration > 0
+        ? Math.round((state.articleAudio.duration * 1000) / Math.max(0.5, rate))
+        : Date.now() - state.lastSentenceStartMs;
+    state.lastSentenceDurationMs = Math.max(1400, Math.min(16000, audioDurMs));
     if (!continuous) {
       state.isPlayingArticle = false;
       updatePlayButtonUI();
@@ -842,8 +1020,16 @@ export async function playSentenceAt(idx, continuous = true) {
   const articleLang = state.currentArticle?.lang || "en-GB";
   const articleLangMeta = getLanguageMeta(articleLang);
 
+  const sentCacheKey = getSentenceCacheKey(state.currentArticle.id, idx);
+
   if (useLocal) {
-    el.ttsStatusText.textContent = `🔊 免Key朗读 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${state.flatSentences.length} 句`;
+    el.ttsStatusText.textContent = `🔊 Edge 自然神经语音 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${state.flatSentences.length} 句`;
+    if (continuous && !state.isLoopingSentence && idx + 1 < state.flatSentences.length) {
+      prefetchEdgeSentence(idx + 1);
+      if (idx === 0 && idx + 2 < state.flatSentences.length) {
+        prefetchEdgeSentence(idx + 2);
+      }
+    }
     await speakViaLocalEngine(
       state.articleAudio,
       sent.en,
@@ -858,13 +1044,17 @@ export async function playSentenceAt(idx, continuous = true) {
         el.ttsStatusText.textContent = "本地语音出错: " + err.message;
         showToast(err.message);
       },
-      idx
+      idx,
+      sentCacheKey
     );
     return;
   }
 
   if (engineMode === "auto" && Date.now() < state.geminiTtsCooldownUntil) {
-    el.ttsStatusText.textContent = `🔊 免Key续播 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${state.flatSentences.length} 句（Gemini 额度冷却中）`;
+    el.ttsStatusText.textContent = `🔊 Edge 神经语音续播 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${state.flatSentences.length} 句（Gemini 额度冷却中）`;
+    if (continuous && !state.isLoopingSentence && idx + 1 < state.flatSentences.length) {
+      prefetchEdgeSentence(idx + 1);
+    }
     await speakViaLocalEngine(
       state.articleAudio,
       sent.en,
@@ -878,7 +1068,8 @@ export async function playSentenceAt(idx, continuous = true) {
         updatePlayButtonUI();
         showToast(err.message);
       },
-      idx
+      idx,
+      sentCacheKey
     );
     return;
   }
@@ -892,6 +1083,7 @@ export async function playSentenceAt(idx, continuous = true) {
   try {
     // 1. Reuse already-cached single-sentence WAV on disk with 0 API calls
     let blobUrl = null;
+    let cachedLocalBlob = null;
     let playedAsParagraph = false;
     let paraSentences = null;
 
@@ -901,13 +1093,13 @@ export async function playSentenceAt(idx, continuous = true) {
         if (sentCacheRes.ok) {
           const cachedBlob = await sentCacheRes.blob();
           if (myToken !== state.playbackSessionToken) return;
-          blobUrl = URL.createObjectURL(cachedBlob);
+          cachedLocalBlob = cachedBlob;
         }
       } catch {}
     }
 
     // 2. If not cached and starting a multi-sentence paragraph, batch the entire paragraph in ONE Gemini TTS call (~80% quota savings)
-    if (!blobUrl && continuous && !state.isLoopingSentence && sent.sIdx === 0) {
+    if (!cachedLocalBlob && !blobUrl && continuous && !state.isLoopingSentence && sent.sIdx === 0) {
       const group = state.flatSentences.filter((item) => item.pIdx === sent.pIdx);
       if (group.length > 1) {
         paraSentences = group;
@@ -921,7 +1113,7 @@ export async function playSentenceAt(idx, continuous = true) {
     }
 
     // 3. Single-sentence fallback (loop mode, single sentence play, or mid-paragraph start)
-    if (!blobUrl) {
+    if (!cachedLocalBlob && !blobUrl) {
       el.btnPlayPause?.classList.add("is-synthesizing");
       el.ttsStatusText.textContent = `正在由 Gemini TTS 合成第 ${idx + 1} 句…`;
       blobUrl = await window.GeminiService.synthesizeSpeech(sent.en, cacheKey);
@@ -929,7 +1121,12 @@ export async function playSentenceAt(idx, continuous = true) {
 
     if (myToken !== state.playbackSessionToken) return;
 
-    state.articleAudio.src = blobUrl;
+    if (cachedLocalBlob) {
+      assignOwnedBlobSrc(state.articleAudio, cachedLocalBlob);
+    } else {
+      revokeOwnedBlobSrc(state.articleAudio);
+      state.articleAudio.src = blobUrl;
+    }
     state.articleAudio.playbackRate = rate;
 
     if (playedAsParagraph && paraSentences) {
@@ -1001,10 +1198,12 @@ export async function playSentenceAt(idx, continuous = true) {
         myToken,
         handleSentenceFinished,
         () => {
+          if (myToken !== state.playbackSessionToken) return;
           state.isPlayingArticle = false;
           updatePlayButtonUI();
         },
-        idx
+        idx,
+        sentCacheKey
       );
     } else {
       state.isPlayingArticle = false;
@@ -1019,56 +1218,50 @@ export async function speakSnippet(text, isTutorReply = false, triggerBtn = null
   const engineMode = el.selectTtsEngine ? el.selectTtsEngine.value : "auto";
   const useLocal = shouldUseBrowserTts();
   if (!useLocal && !requireApiKeyOrOpenSettings()) return;
+  const myToken = ++state.playbackSessionToken;
+  resetAudioEl(state.articleAudio);
+  resetAudioEl(state.tutorAudio);
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  state.isPlayingArticle = false;
+  updatePlayButtonUI();
+
+  const articleLang = state.currentArticle?.lang || "en-GB";
+  const snippetLang = isTutorReply ? (/[\u4e00-\u9fa5]/.test(text) ? "zh-CN" : articleLang) : articleLang;
+  const onSnippetDone = () => {
+    el.ttsStatusText.textContent = state.wasPlayingBeforeInterrupt
+      ? "答疑播报完毕 · 可点击「继续读原文」"
+      : "语音播放完毕";
+  };
+
   triggerBtn?.classList.add("is-synthesizing");
   try {
-    state.articleAudio.pause();
-    if (window.speechSynthesis) window.speechSynthesis.cancel();
-    state.isPlayingArticle = false;
-    updatePlayButtonUI();
-
-    const articleLang = state.currentArticle?.lang || "en-GB";
-    const hasChinese = /[\u4e00-\u9fa5]/.test(text);
-    const snippetLang = isTutorReply ? (hasChinese ? "zh-CN" : articleLang) : articleLang;
-
     if (useLocal) {
       el.ttsStatusText.textContent = isTutorReply
-        ? "🎓 外教本地语音解答中…"
-        : `🔊 免Key朗读 (${getLanguageMeta(snippetLang).shortLabel})…`;
-      triggerBtn?.classList.remove("is-synthesizing");
+        ? "🎓 外教神经语音解答中…"
+        : `🔊 Edge 神经语音 (${getLanguageMeta(snippetLang).shortLabel})…`;
       await speakViaLocalEngine(
-        state.tutorAudio,
-        text,
-        1.0,
-        snippetLang,
-        state.playbackSessionToken,
-        () => {
-          el.ttsStatusText.textContent = "语音播放完毕";
-        },
-        (err) => showToast(err.message)
+        state.tutorAudio, text, 1.0, snippetLang, myToken, onSnippetDone,
+        (err) => { if (myToken === state.playbackSessionToken) showToast(err.message); }
       );
       return;
     }
 
     el.ttsStatusText.textContent = isTutorReply ? "🎓 外教正在语音解答…" : "🔊 Gemini 正在朗读所选词句…";
     const url = await window.GeminiService.synthesizeSpeech(text, null, { isTutorReply });
-    triggerBtn?.classList.remove("is-synthesizing");
+    if (myToken !== state.playbackSessionToken) return;
+    revokeOwnedBlobSrc(state.tutorAudio);
     state.tutorAudio.src = url;
     state.tutorAudio.playbackRate = 1.0;
-    state.tutorAudio.onended = () => {
-      el.ttsStatusText.textContent = state.wasPlayingBeforeInterrupt
-        ? "答疑播报完毕 · 可点击「继续读原文」"
-        : "语音播放完毕";
-    };
+    state.tutorAudio.onended = () => { if (myToken === state.playbackSessionToken) onSnippetDone(); };
     await state.tutorAudio.play();
   } catch (err) {
-    triggerBtn?.classList.remove("is-synthesizing");
+    if (myToken !== state.playbackSessionToken) return;
     showToast("Gemini 语音失败: " + err.message, 5000);
     if (engineMode === "auto") {
-      const articleLang = state.currentArticle?.lang || "en-GB";
-      const hasChinese = /[\u4e00-\u9fa5]/.test(text);
-      const snippetLang = isTutorReply ? (hasChinese ? "zh-CN" : articleLang) : articleLang;
-      await speakViaLocalEngine(state.tutorAudio, text, 1.0, snippetLang, state.playbackSessionToken, () => {}, () => {});
+      await speakViaLocalEngine(state.tutorAudio, text, 1.0, snippetLang, myToken, onSnippetDone, () => {});
     }
+  } finally {
+    triggerBtn?.classList.remove("is-synthesizing");
   }
 }
 

@@ -10,3 +10,9 @@ assets/.icon-cache/
 Thumbs.db
 *.log
 .vscode/
+
+# Portable Python runtime, Rust/Tauri build targets, and bytecode caches
+.runtime/
+src-tauri/target/
+__pycache__/
+*.py[cod]

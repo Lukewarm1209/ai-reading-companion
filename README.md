@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%2012%2B-0f766e?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/Dependencies-Zero%20(Built--in%20OS%20Runtime)-b24338?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20(WebView2%20%7C%20WKWebView)-0f766e?style=flat-square" alt="Desktop" />
+  <img src="https://img.shields.io/badge/TTS-300%2B%20Edge%20Online%20Natural%20Neural%20Voices-b24338?style=flat-square" alt="Edge Neural TTS" />
   <img src="https://img.shields.io/badge/AI%20Engine-Antigravity%20Ultra%20%7C%20Gemini%20API-1d4ed8?style=flat-square" alt="AI Engine" />
   <img src="https://img.shields.io/badge/Formats-PDF%20%7C%20EPUB%20%7C%20Web%20URL%20%7C%20Text-b45309?style=flat-square" alt="Formats" />
 </p>
@@ -63,7 +63,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 4. **Blind-Listening Dictation Trainer, Auto-Pause Shadowing Gaps & Commute Radio Playlist**
    - **Sentence Dictation Studio**: Mask the active sentence (full blind dictation or core-word Cloze blanks), type what you hear, and get instant **LCS word-level diff feedback** (accuracy %, green exact hits, red missed/misspelled words, and weak-form linking hints).
    - **Hands-Free Shadowing Silence Gaps**: Insert automatic post-sentence silence (`1.0x` or `1.3x` sentence duration, or fixed `3s`) with a live countdown so you can repeat every sentence aloud hands-free.
-   - **Multi-Article Radio Queue**: Queue multiple articles on the Bookshelf (or play the entire filtered list) for continuous cross-article listening, paired with **per-language neural voice selection**, **steady eye-friendly sentence highlighting**, and optional paragraph-batched **Gemini 3.8 Native TTS**.
+   - **Multi-Article Radio Queue & Built-in 300+ Microsoft Edge `Online (Natural)` Neural Voices**: Works identically inside the standalone **Tauri v2 Desktop App** (Windows `WebView2` and macOS `WKWebView`) and any browser via the pure-stdlib Python neural speech engine (`GET /api/edge-tts/voices`, `POST /api/edge-tts/synthesize`), featuring automatic local MP3 disk caching (`data/audio/`), zero-gap `N+1` next-sentence background prefetching, automatic offline OS fallback, **steady eye-friendly sentence highlighting**, and optional paragraph-batched **Gemini 3.8 Native TTS**.
 
 5. **High-Efficiency Library & Issue Management (Triage Buckets, Compact List, Quick Peek, Batch Ops & Cross-Page Merge)**
    - **Workflow Triage & Dual-Dimension Sidebar**: Triage large magazine or book imports across **Main Shelf**, **Starred Priority Queue**, and **Archive** (keeping skipped articles out of sight without deleting them), and toggle the left navigation rail between **Section Categories** and **Issues / Collections** (with per-issue completion progress bars, inline issue renaming, and 1-click whole-issue archiving with Undo).
@@ -109,9 +109,22 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 ## Quick Start
 
-> Zero external package installs on both **Windows** (built-in PowerShell + `.NET HttpListener` + WinRT PDF) and **macOS** (built-in `python3` stdlib + Apple PDFKit JXA + `say`/`afconvert`).
+> Runs either as a **Standalone Native Desktop App (`Tauri v2` + Python Sidecar)** with zero browser tabs and built-in **300+ Microsoft Edge `Online (Natural)` Neural Voices** on **Windows & macOS**, or in browser mode (`-BrowserMode` / `--browser`). Zero `pip` packages required on either OS.
 
-### Windows
+### Native Desktop App Mode (Tauri v2, Recommended)
+
+- **Windows (zero-admin native build — automatically bootstraps user-space Rust + `lld-link` + `xwin` SDK if Visual Studio is not installed)**:
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-desktop-win.ps1
+  ```
+  Builds `.runtime\desktop\AI Reader.exe` (~5-8 MB native WebView2 app with custom icon, system tray, and automatic Sidecar lifecycle). Once built, double-clicking **`AI Reader`** launches the native Desktop App directly, and closing the window shuts down the Python Sidecar and all `agy` workers immediately with zero stray processes.
+- **macOS (Apple Silicon & Intel native `.app` / `.dmg`)**:
+  ```bash
+  ./scripts/macos/build-desktop.sh --dmg
+  ```
+  Assembles `.runtime/desktop/AI Reader.app` (with Retina `.icns`, `NSMicrophoneUsageDescription` for Voice Q&A & Shadowing, and ad-hoc code signing) plus an optional `.dmg` installer. Double-clicking `AI Reader` automatically launches the native desktop app when present.
+
+### Windows (Quick Shortcut & CLI)
 
 1. **Create the custom-icon `AI Reader` shortcut** (one-time after cloning):
    ```powershell
@@ -119,13 +132,14 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
    ```
    This creates an **`AI Reader`** shortcut in the project root with the bundled custom icon (`assets/ai-reader.ico`) and no visible `.bat` or `.lnk` suffix in Windows Explorer.
 2. **Double-click `AI Reader`** to launch silently:
-   - Runs PowerShell completely hidden via `wscript.exe` (`scripts/launch-hidden.vbs`) with zero console window flash.
-   - Automatically detects the active Windows system proxy (if enabled) and ensures the official **Antigravity CLI (`agy`)** is installed and signed in.
-   - Starts the local Reader server (`server.ps1 -AutoShutdown`) in the background on `http://localhost:8765/` and opens it in **Microsoft Edge** (falling back to your default browser if Edge is unavailable).
-   - **Automatic cleanup on close**: Closing all Reader tabs triggers a leave beacon and exits the hidden PowerShell server automatically after a 6-second grace period (survives `F5` refreshes cleanly).
+   - Launches the native **Tauri v2 Desktop App** automatically when built (pass `-BrowserMode` to force external Edge browser mode).
+   - On first launch, `scripts/ensure-python-win.ps1` automatically downloads the official zero-admin portable **Python 3.12 Embeddable Runtime** (~11 MB, verified against pinned SHA-256 hashes) into `.runtime/python-win/` and configures `python312._pth` without touching system `PATH` or registry.
+   - Runs hidden with zero console window flash, detects the active Windows system proxy (via `winreg`), and ensures the official **Antigravity CLI (`agy`)** is installed and signed in.
+   - **Automatic cleanup on close**: Closing the Desktop App window (or all browser tabs) cleanly terminates the Python Sidecar and all warm `agy` child workers.
 3. **Optional Windows CLI commands**:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action launch
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action launch -BrowserMode
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action status
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action restart
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action stop
@@ -137,15 +151,15 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 1. **Create the native `AI Reader.app` launcher** (one-time after cloning):
    ```bash
-   chmod +x scripts/macos/*.sh server_mac.py
+   chmod +x scripts/macos/*.sh server.py server_mac.py
    ./scripts/macos/create-app.sh
    ```
    This builds a native **`AI Reader.app`** bundle in the project root with a multi-resolution Retina `.icns` icon (converted from `assets/ai-reader-icon.png` via `sips` + `iconutil`) and `LSUIElement = true` (zero Terminal window).
 2. **Double-click `AI Reader` in Finder** (or drag it to your Dock):
    - Detects active macOS System Settings proxy via `scutil --proxy` automatically.
    - Ensures the official **Antigravity CLI (`agy`)** is installed and signed in (opens Terminal once only if initial sign-in is required).
-   - Starts `server_mac.py --auto-shutdown` detached in the background on `http://localhost:8765/` and opens **Microsoft Edge** (if installed) or your default macOS browser.
-   - **Automatic cleanup on close**: Closing all Reader tabs automatically stops `server_mac.py` after a 6-second grace period (survives page reloads cleanly).
+   - Starts `server.py --auto-shutdown` detached in the background on `http://localhost:8765/` and opens **Microsoft Edge** (if installed) or your default macOS browser.
+   - **Automatic cleanup on close**: Closing all Reader tabs automatically stops `server.py` after a 6-second grace period (survives page reloads cleanly).
 3. **Optional macOS CLI commands**:
    ```bash
    ./scripts/macos/manage-reader.sh launch
@@ -161,7 +175,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 ## Testing
 
-See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 53-case verification matrix (static integrity, ES module linker contracts, HTTP/ETag/SSRF/Zip-Slip security, multilingual CRUD, atomic batch patching, server-side full-text search, `.zip` backup/restore, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool & cancellation, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
+See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 58-case verification matrix (static integrity, modular Python backend, loopback CSRF/SSRF/SHA-256 security hardenings, pure-stdlib Edge Neural TTS engine & cache, Tauri v2 desktop app & live Windows `.exe` smoke test, ES module linker contracts, multilingual CRUD, atomic batch patching, server-side full-text search, `.zip` backup/restore, PDF/EPUB parsing, auto-shutdown lifecycle, and live AI warm worker pool). Both Windows and macOS execute the same unified `tests/test_backend.py` suite against isolated temporary `data/` and `pdfs/` directories.
 
 - **Windows**:
   ```powershell
@@ -184,29 +198,62 @@ See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 53-case verification
 ai-reading-companion/
 ├── AI Reader.lnk           # [gitignored, Windows] Generated custom-icon shortcut
 ├── AI Reader.app/          # [gitignored, macOS] Generated native macOS app bundle
-├── server.ps1              # Windows zero-dependency HTTP server, WinRT PDF renderer, URL/EPUB parsers, word-card & streaming AI proxy, SAPI TTS & auto-shutdown
-├── server_mac.py           # macOS/POSIX zero-dependency Python 3 server, PDFKit renderer, URL/EPUB parsers, word-card & streaming AI proxy, say/afconvert TTS & auto-shutdown
+├── .runtime/               # [gitignored] Portable Python 3.12 runtime, xwin SDK cache & compiled desktop app binary
+├── src-tauri/              # Cross-platform Tauri v2 native desktop app shell (Windows WebView2 & macOS WKWebView)
+│   ├── Cargo.toml          # Minimal Rust dependencies (tauri v2 + tray-icon + serde; zero C/OpenSSL deps)
+│   ├── tauri.conf.json     # Window, bundle & boot splash configuration
+│   ├── Info.plist          # macOS NSMicrophoneUsageDescription for Voice Q&A & Shadowing
+│   ├── icons/              # Generated 8-bit RGBA PNG, Windows .ico & macOS .icns icons
+│   └── src/                # Rust entry point (main.rs) & Python Sidecar lifecycle manager (sidecar.rs)
+├── server.py               # Unified cross-platform Python HTTP server entry point (CLI, signals & watchdog)
+├── server_mac.py           # Backward-compatible forwarding shim delegating directly to server.py
+├── backend/                # Modular zero-dependency Python 3.10+ backend package
+│   ├── config.py           # AppConfig dataclass, Win(winreg)/Mac(scutil) proxy detection & Edge browser launch
+│   ├── utils.py            # Atomic JSON writes, path sandboxing, MIME/ETag helpers, DNS/IP SSRF guards & HTML extractor
+│   ├── lifecycle.py        # Browser tab heartbeat tracking & idle auto-shutdown manager
+│   ├── storage.py          # Articles CRUD, atomic batch ops, v2 shelf index cache, full-text search & WAV/MP3 audio cache
+│   ├── backup.py           # Full library .zip export, Zip-Slip & size-cap protection & smart incremental merge restore
+│   ├── importers.py        # PDF validation/rendering adapter, stdlib EPUB spine parser & redirect-safe URL fetcher
+│   ├── tts_local.py        # Cross-platform offline WAV TTS fallback (Windows System.Speech / macOS say)
+│   ├── edge_tts_drm.py     # Pure-stdlib Microsoft Edge Sec-MS-GEC v2 token & clock-skew handler
+│   ├── edge_tts_client.py  # Pure-stdlib TLS WebSocket Edge Online (Natural) Neural TTS client with MP3 disk caching
+│   ├── agy_prompts.py      # Dedicated AI prompt & JSON schema builders for all 9 task types
+│   ├── agy_worker.py       # Antigravity CLI discovery, model routing, persistent stream-json worker & RPC client
+│   ├── agy_engine.py       # Antigravity job orchestrator, 24h auth cache, warm worker pool, reaper & /cancel disposal
+│   ├── http_context.py     # AppContext DI container, dual-stack HTTP servers & loopback Host/Origin/CSRF guards
+│   └── http_handler.py     # Declarative REST router, Edge TTS endpoints, Gemini HTTPS proxy & static ETag server
 ├── assets/
 │   ├── ai-reader.ico       # Multi-resolution Windows app icon
 │   ├── ai-reader-icon.png  # Rounded transparent app icon artwork (source for Windows .ico, macOS .icns & README header)
 │   └── screenshots/        # Product UI screenshots (Bookshelf, Split-Screen PDF Reader, Sepia Dictation Studio, Multi-Format Importer)
 ├── scripts/
-│   ├── launch-hidden.vbs   # Windows zero-flash hidden PowerShell launcher
-│   ├── manage-reader.ps1   # Windows Antigravity CLI bootstrap & background server lifecycle manager
+│   ├── ensure-python-win.ps1 # Windows zero-admin portable Python 3.12 auto-bootstrapper
+│   ├── launch-hidden.vbs   # Windows zero-flash hidden launcher
+│   ├── manage-reader.ps1   # Windows Python & Antigravity CLI bootstrap + background server lifecycle manager
 │   ├── create-shortcut.ps1 # Generates the local Windows AI Reader shortcut
+│   ├── windows/
+│   │   ├── render-pdf.ps1  # Native Windows WinRT PDF-to-JPEG page renderer helper
+│   │   └── local-tts.ps1   # Native Windows System.Speech offline WAV synthesizer helper
 │   └── macos/
 │       ├── render-pdf.jxa  # Native macOS PDFKit + AppKit PDF-to-JPEG page renderer
 │       ├── manage-reader.sh# macOS Antigravity CLI bootstrap & background server lifecycle manager
 │       └── create-app.sh   # Generates the local macOS AI Reader.app bundle with Retina .icns icon
 ├── public/
 │   ├── index.html          # Bookshelf + 3-pane split PDF/reader/tutor + quick word card, typography, dictation, SRS & practice UIs
-│   ├── styles.css          # Soft Paper / Warm Sepia / Soft Sage / Warm Dark themes, blur-to-peek mask, 4-tier SRS highlights, dictation diff & responsive layout
-│   ├── app.js              # Lemma stemming, quick word card, docked split PDF, typography/shortcuts, dictation LCS diff, shadowing gap & playlist queue
-│   ├── gemini.js           # Streaming Antigravity & Gemini API clients, cached contextual word-card lookup, pronunciation/quiz/writing evaluators
-│   ├── pdf-helper.js       # Client-side PDF thumbnail rendering & page range slicing
+│   ├── styles.css          # Base design tokens & 4 eye-care themes (Soft Paper, Warm Sepia, Soft Sage, Warm Dark)
+│   ├── css/                # Parallel domain stylesheets (bookshelf.css, reader-tutor.css, modals.css)
+│   ├── app.js              # Native ES Module application bootstrapper & event wiring
+│   ├── modules/            # Modular ES frontend (state, utils, bookshelf, vocab-srs, reader-audio, tutor-practice, importer-backup)
+│   ├── gemini.js           # Streaming Antigravity & Gemini API clients with AbortSignal backend-linked cancellation
+│   ├── pdf-helper.js       # Lazy PDF.js/pdf-lib loaders, thumbnail rendering & page range slicing
 │   ├── audio-recorder.js   # Microphone capture & 16 kHz mono WAV encoding
 │   ├── sample-article.js   # Built-in copyright-free demo article
 │   └── vendor/             # Bundled offline pdf-lib and PDF.js
+├── tests/
+│   ├── test_backend.py     # Unified cross-platform Python unittest suite (55 test cases)
+│   ├── run-tests.ps1       # Windows automated test runner (AST, .ico, portable Python bootstrap + test_backend.py)
+│   ├── run-tests.sh        # macOS/POSIX automated test runner (bash -n + test_backend.py)
+│   └── TEST_CASES.md       # Full 55-case verification matrix
 ├── pdfs/                   # [gitignored] Local source PDFs
 └── data/                   # [gitignored] Parsed article JSON, WAV cache & vocabulary notebook
 ```

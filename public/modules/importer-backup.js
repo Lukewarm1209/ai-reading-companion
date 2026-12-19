@@ -20,6 +20,7 @@ import {
   getDifficultyMeta,
   normalizeArticleRecord,
   batchPatchArticles,
+  downloadBlobFile,
 } from "./utils.js";
 import { renderArticleShelf } from "./bookshelf.js";
 import { updateSrsDueBadge } from "./vocab-srs.js";
@@ -318,19 +319,19 @@ export async function runPdfParsing(options = {}) {
   const fileLabel = state.loadedPdfInfo.fileName;
   const parseStartMs = Date.now();
 
+  state.isPdfParsingActive = true;
+  state.pdfParseCancelRequested = false;
+  state.activeImportAbortCtrl = new AbortController();
+  const importSignal = state.activeImportAbortCtrl.signal;
+
   if (usingAg) {
     window.GeminiService.warmAntigravityWorkers({
       taskType: isDigitalPdf ? "parse_pdf_text" : "parse_pdf",
       count: Math.min(concurrency, batches.length),
       fastParse: fastMode,
-                    signal: importSignal,
-                  });
+      signal: importSignal,
+    });
   }
-
-  state.isPdfParsingActive = true;
-    state.pdfParseCancelRequested = false;
-    state.activeImportAbortCtrl = new AbortController();
-    const importSignal = state.activeImportAbortCtrl.signal;
   el.btnStartPdfParse.disabled = true;
   if (el.btnParseFullPdf) el.btnParseFullPdf.disabled = true;
   if (el.btnStopPdfParse) el.btnStopPdfParse.classList.remove("hidden");
@@ -968,12 +969,7 @@ export async function exportLibraryBackupZip() {
     }
     const blob = await res.blob();
     const dateStr = new Date().toISOString().slice(0, 10);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `AI_Reader_Backup_${dateStr}.zip`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlobFile(`AI_Reader_Backup_${dateStr}.zip`, blob, "application/zip");
     const sizeLabel =
       blob.size >= 1024 * 1024
         ? `${(blob.size / (1024 * 1024)).toFixed(2)} MB`

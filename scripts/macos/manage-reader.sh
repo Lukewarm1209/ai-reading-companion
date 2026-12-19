@@ -6,6 +6,7 @@ set -euo pipefail
 ACTION="${1:-launch}"
 PORT="${AI_READER_PORT:-8765}"
 NO_BROWSER="${AI_READER_NO_BROWSER:-0}"
+BROWSER_MODE="${AI_READER_BROWSER_MODE:-0}"
 
 shift || true
 while [[ $# -gt 0 ]]; do
@@ -18,6 +19,10 @@ while [[ $# -gt 0 ]]; do
       NO_BROWSER="1"
       shift
       ;;
+    --browser)
+      BROWSER_MODE="1"
+      shift
+      ;;
     *)
       shift
       ;;
@@ -26,7 +31,7 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-SERVER_SCRIPT="$ROOT_DIR/server_mac.py"
+SERVER_SCRIPT="$ROOT_DIR/server.py"
 DATA_DIR="$ROOT_DIR/data"
 PID_FILE="$DATA_DIR/server.pid"
 AUTH_CACHE_FILE="$DATA_DIR/agy_auth_cache.json"
@@ -129,13 +134,9 @@ PY
 
 is_agy_signed_in() {
   local agy_bin="$1"
-  local out
-  out="$("$agy_bin" login --status 2>/dev/null || true)"
-  if [[ "$out" == *"Signed in"* ]]; then
-    write_agy_auth_cache "$agy_bin" "1"
-    return 0
-  fi
-  if "$agy_bin" login --status >/dev/null 2>&1; then
+  local out rc=0
+  out="$("$agy_bin" login --status 2>/dev/null)" || rc=$?
+  if [[ "$out" == *"Signed in"* || "$rc" -eq 0 ]]; then
     write_agy_auth_cache "$agy_bin" "1"
     return 0
   fi
@@ -187,6 +188,27 @@ is_server_running() {
   local h
   h="$(get_health_json)"
   [[ "$h" == *'"ok":'*'true'* ]]
+}
+
+find_desktop_app_bundle() {
+  local cand
+  for cand in "$ROOT_DIR/.runtime/desktop/AI Reader.app" "$ROOT_DIR/src-tauri/target/release/bundle/macos/AI Reader.app"; do
+    if [[ -d "$cand" ]]; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+launch_desktop_app() {
+  local bundle
+  bundle="$(find_desktop_app_bundle || true)"
+  if [[ -n "$bundle" ]]; then
+    AI_READER_PORT="$PORT" open "$bundle"
+    return 0
+  fi
+  return 1
 }
 
 open_reader_browser() {
@@ -264,7 +286,9 @@ stop_reader_service() {
   fi
 
   if [[ -n "$recorded_pid" && "$recorded_pid" =~ ^[0-9]+$ ]]; then
-    if kill -0 "$recorded_pid" 2>/dev/null; then
+    local proc_comm=""
+    proc_comm="$(ps -p "$recorded_pid" -o comm= 2>/dev/null || true)"
+    if [[ "$proc_comm" == *python* || "$proc_comm" == *Python* ]]; then
       kill "$recorded_pid" 2>/dev/null || true
       sleep 0.3
       kill -9 "$recorded_pid" 2>/dev/null || true
@@ -296,8 +320,11 @@ init_system_proxy_env
 
 case "$ACTION" in
   launch)
-    # Silent double-click flow from AI Reader.app: hide terminal and auto-exit when browser closes
+    # Silent double-click flow from AI Reader.app: prefer native desktop app when built
     if is_server_running; then
+      if [[ "$BROWSER_MODE" != "1" && "$NO_BROWSER" != "1" ]] && launch_desktop_app; then
+        exit 0
+      fi
       open_reader_browser
       exit 0
     fi
@@ -311,6 +338,10 @@ case "$ACTION" in
           exit 0
         fi
       fi
+    fi
+
+    if [[ "$BROWSER_MODE" != "1" && "$NO_BROWSER" != "1" ]] && launch_desktop_app; then
+      exit 0
     fi
 
     start_reader_service 1
@@ -357,9 +388,10 @@ case "$ACTION" in
       echo "  [3] Stop Reader Service"
       echo "  [4] Antigravity Sign-In / Re-check (agy login)"
       echo "  [5] View Recent Server Logs"
+      echo "  [6] Build / Launch Native Desktop App (Tauri v2)"
       echo "  [0] Exit Panel"
       echo ""
-      read -r -p "Select an option [0-5]: " choice
+      read -r -p "Select an option [0-6]: " choice
       case "$choice" in
         1) open_reader_browser ;;
         2)
@@ -380,13 +412,21 @@ case "$ACTION" in
           [[ -f "$ERR_LOG_FILE" ]] && tail -n 20 "$ERR_LOG_FILE" || echo "(empty)"
           read -r -p "Press Enter to continue..." _
           ;;
+        6)
+          if ! launch_desktop_app; then
+            if [[ -x "$SCRIPT_DIR/build-desktop.sh" ]]; then
+              "$SCRIPT_DIR/build-desktop.sh"
+              launch_desktop_app || true
+            fi
+          fi
+          ;;
         0) exit 0 ;;
         *) echo "Invalid selection." ;;
       esac
     done
     ;;
   *)
-    echo "Usage: $0 [launch|start|stop|restart|status|setup|open|interactive] [--port 8765] [--no-browser]" >&2
+    echo "Usage: $0 [launch|start|stop|restart|status|setup|open|interactive] [--port 8765] [--no-browser] [--browser]" >&2
     exit 1
     ;;
 esac

@@ -3,15 +3,18 @@ param(
     [string]$Action = "launch",
     [int]$Port = 8765,
     [switch]$AutoShutdown,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$BrowserMode
 )
 
 $ErrorActionPreference = "Stop"
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+$env:PYTHONUTF8 = "1"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $ScriptDir
-$ServerScript = Join-Path $RootDir "server.ps1"
+$EnsurePythonScript = Join-Path $ScriptDir "ensure-python-win.ps1"
+$ServerScript = Join-Path $RootDir "server.py"
 $DataDir = Join-Path $RootDir "data"
 $PidFile = Join-Path $DataDir "server.pid"
 $AuthCacheFile = Join-Path $DataDir "agy_auth_cache.json"
@@ -25,41 +28,8 @@ if (-not (Test-Path $DataDir)) {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 }
 
-function Initialize-SystemProxyEnv {
-    if (-not [string]::IsNullOrWhiteSpace($env:HTTP_PROXY) -or -not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) {
-        return
-    }
-    try {
-        $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-        $settings = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
-        if (-not $settings -or $settings.ProxyEnable -ne 1 -or [string]::IsNullOrWhiteSpace([string]$settings.ProxyServer)) {
-            return
-        }
-        $raw = ([string]$settings.ProxyServer).Trim()
-        $httpProxy = ""
-        $httpsProxy = ""
-        if ($raw -match '=') {
-            foreach ($part in ($raw -split ';')) {
-                $kv = $part -split '=', 2
-                if ($kv.Count -ne 2) { continue }
-                $k = $kv[0].Trim().ToLowerInvariant()
-                $v = $kv[1].Trim()
-                if (-not $v) { continue }
-                if ($v -notmatch '^https?://') { $v = "http://$v" }
-                if ($k -eq "http") { $httpProxy = $v }
-                if ($k -eq "https") { $httpsProxy = $v }
-            }
-        } else {
-            $normalized = if ($raw -match '^https?://') { $raw } else { "http://$raw" }
-            $httpProxy = $normalized
-            $httpsProxy = $normalized
-        }
-        if (-not $httpProxy -and $httpsProxy) { $httpProxy = $httpsProxy }
-        if (-not $httpsProxy -and $httpProxy) { $httpsProxy = $httpProxy }
-        if ($httpProxy) { $env:HTTP_PROXY = $httpProxy }
-        if ($httpsProxy) { $env:HTTPS_PROXY = $httpsProxy }
-    } catch {}
-}
+# Load portable Python runtime bootstrapper and proxy helpers
+. $EnsurePythonScript
 
 function Find-AgyExe {
     $cmd = Get-Command agy -ErrorAction SilentlyContinue
@@ -97,7 +67,7 @@ function Read-AgyAuthCache([string]$AgyPath) {
         $obj = $raw | ConvertFrom-Json
         if (-not $obj -or [string]$obj.agyPath -ne $AgyPath) { return $null }
         $checkedUtc = [DateTime]::Parse([string]$obj.checkedAtUtc).ToUniversalTime()
-        # Trust cached auth for 24h during fast launch; server.ps1 refreshes it asynchronously in background
+        # Trust cached auth for 24h during fast launch; server.py refreshes it asynchronously in background
         if (([DateTime]::UtcNow - $checkedUtc).TotalHours -lt 24) {
             return [bool]$obj.signedIn
         }
@@ -217,13 +187,31 @@ function Get-RecordedPid {
     return 0
 }
 
+function Invoke-LocalJsonRequest([string]$Uri, [string]$Method = "GET", [int]$TimeoutMs = 2000) {
+    $req = [System.Net.HttpWebRequest]::Create($Uri)
+    $req.Method = $Method
+    $req.Timeout = $TimeoutMs
+    $req.ReadWriteTimeout = $TimeoutMs
+    # Explicitly bypass system HTTP proxy for local 127.0.0.1 control calls
+    $req.Proxy = $null
+    if ($Method -eq "POST") { $req.ContentLength = 0 }
+    $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+    try {
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), $Utf8NoBom)
+        $txt = $sr.ReadToEnd()
+        $sr.Close()
+        return ($txt | ConvertFrom-Json)
+    } finally {
+        $resp.Close()
+    }
+}
+
 function Get-ReaderStatus {
     $recordedPid = Get-RecordedPid
     $health = $null
-    # Fast kernel TCP listener check avoids Windows 2-second IPv6/IPv4 localhost connection-refused timeouts
     if (Test-PortListening $Port) {
         try {
-            $health = Invoke-RestMethod -Uri "$FastApiUrl/api/health" -Method GET -TimeoutSec 2
+            $health = Invoke-LocalJsonRequest -Uri "$FastApiUrl/api/health" -Method "GET" -TimeoutMs 2000
         } catch {
             $health = $null
         }
@@ -241,6 +229,19 @@ function Get-ReaderStatus {
         antigravityMode = $agMode
         autoShutdown = $autoStop
     }
+}
+
+function Find-DesktopAppExe {
+    $candidates = @(
+        (Join-Path $RootDir ".runtime\desktop\AI Reader.exe"),
+        (Join-Path $RootDir "src-tauri\target\release\ai-reader-desktop.exe")
+    )
+    foreach ($cand in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path $cand -PathType Leaf)) {
+            return $cand
+        }
+    }
+    return ""
 }
 
 function Find-EdgeExe {
@@ -288,19 +289,20 @@ function Start-ReaderService([switch]$OpenBrowser, [switch]$EnableAutoShutdown) 
     }
 
     if (-not (Test-Path $ServerScript -PathType Leaf)) {
-        Write-Host "Error: server.ps1 not found at $ServerScript" -ForegroundColor Red
+        Write-Host "Error: server.py not found at $ServerScript" -ForegroundColor Red
         return $false
     }
 
-    Write-Host "Starting AI Reading Companion server on $BaseUrl ..." -ForegroundColor Cyan
-    $argsList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", $ServerScript, "-Port", [string]$Port)
+    $pyExe = Ensure-ReaderPython -Quiet
+    Write-Host "Starting AI Reading Companion Python server on $BaseUrl ..." -ForegroundColor Cyan
+    $argsList = @("`"$ServerScript`"", "--port", [string]$Port)
     if ($EnableAutoShutdown) {
-        $argsList += "-AutoShutdown"
+        $argsList += "--auto-shutdown"
     }
     if ($OpenBrowser) {
-        $argsList += "-OpenBrowser"
+        $argsList += "--open-browser"
     }
-    $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argsList -WorkingDirectory $RootDir -RedirectStandardOutput $LogFile -RedirectStandardError $ErrLogFile -WindowStyle Hidden -PassThru
+    $proc = Start-Process -FilePath $pyExe -ArgumentList $argsList -WorkingDirectory $RootDir -RedirectStandardOutput $LogFile -RedirectStandardError $ErrLogFile -WindowStyle Hidden -PassThru
 
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline) {
@@ -311,7 +313,7 @@ function Start-ReaderService([switch]$OpenBrowser, [switch]$EnableAutoShutdown) 
             return $true
         }
         if ($proc.HasExited) {
-            Write-Host "Error: Server process exited prematurely." -ForegroundColor Red
+            Write-Host "Error: Python server process exited prematurely." -ForegroundColor Red
             if (Test-Path $ErrLogFile) {
                 $errTxt = [System.IO.File]::ReadAllText($ErrLogFile, $Utf8NoBom).Trim()
                 if ($errTxt) { Write-Host $errTxt -ForegroundColor Red }
@@ -330,7 +332,7 @@ function Stop-ReaderService {
     if ($st.running) {
         Write-Host "Stopping Reader server (PID $targetPid)..." -ForegroundColor Cyan
         try {
-            $null = Invoke-RestMethod -Uri "$FastApiUrl/api/shutdown" -Method POST -TimeoutSec 3
+            $null = Invoke-LocalJsonRequest -Uri "$FastApiUrl/api/shutdown" -Method "POST" -TimeoutMs 3000
         } catch {}
         $deadline = (Get-Date).AddSeconds(3)
         while ((Get-Date) -lt $deadline) {
@@ -342,7 +344,7 @@ function Stop-ReaderService {
 
     if ($targetPid -gt 0) {
         $alive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
-        if ($alive) {
+        if ($alive -and $alive.ProcessName -match '(?i)^python') {
             try { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue } catch {}
         }
     }
@@ -363,6 +365,11 @@ function Stop-ReaderService {
 function Show-StatusSummary {
     $st = Get-ReaderStatus
     $agyPath = Find-AgyExe
+    $pyLabel = if (Test-PortablePythonReady) {
+        "Portable 3.12 ($($script:PortablePythonExe))"
+    } else {
+        "Not bootstrapped yet (auto-downloads on first start)"
+    }
     Write-Host ""
     Write-Host "======================================================" -ForegroundColor Cyan
     Write-Host "  AI Reading Companion - Service Manager" -ForegroundColor White
@@ -372,6 +379,10 @@ function Show-StatusSummary {
     } else {
         Write-Host "  Reader Server   : STOPPED" -ForegroundColor Yellow
     }
+    Write-Host ("  Python Runtime  : {0}" -f $pyLabel) -ForegroundColor Gray
+    $desktopExe = Find-DesktopAppExe
+    $desktopLabel = if ($desktopExe) { "READY ($desktopExe)" } else { "Not built yet (run scripts\build-desktop-win.ps1)" }
+    Write-Host ("  Desktop App     : {0}" -f $desktopLabel) -ForegroundColor Gray
     if ($st.running) {
         $agColor = if ($st.antigravityAvailable) { "Green" } else { "Yellow" }
         Write-Host ("  Antigravity Svc : {0}  (available={1})" -f $st.antigravityMode, $st.antigravityAvailable) -ForegroundColor $agColor
@@ -388,35 +399,60 @@ Initialize-SystemProxyEnv
 
 switch ($Action) {
     "launch" {
-        # Silent double-click flow: avoid double PowerShell boot and skip blocking auth checks when cached
+        # Silent double-click flow: spawn lightweight Python server hidden and exit PowerShell immediately
         if (Test-PortListening $Port) {
             $cur = Get-ReaderStatus
             if ($cur.running) {
-                if (-not $NoBrowser) { Open-ReaderInBrowser }
+                if (-not $NoBrowser) {
+                    $desktopExe = if (-not $BrowserMode) { Find-DesktopAppExe } else { "" }
+                    if ($desktopExe) {
+                        $env:AI_READER_PORT = [string]$Port
+                        Start-Process -FilePath $desktopExe -WorkingDirectory $RootDir | Out-Null
+                    } else {
+                        Open-ReaderInBrowser
+                    }
+                }
                 exit 0
             }
         }
 
+        $portableReady = Test-PortablePythonReady
         $hasSession = (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_LS_ADDRESS)) -and (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_CSRF_TOKEN))
+        $needAgySetup = $false
         if (-not $hasSession) {
             $agy = Find-AgyExe
             $cachedSigned = if ($agy) { Read-AgyAuthCache $agy } else { $null }
             $signed = if ($null -ne $cachedSigned) { $cachedSigned } elseif ($agy) { Test-AgySignedIn $agy } else { $false }
-            if ((-not $agy -or -not $signed) -and -not $NoBrowser) {
-                # Only show a visible setup window if one-time Antigravity CLI install/sign-in is required
-                $setupProc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $MyInvocation.MyCommand.Path, "-Action", "setup") -WorkingDirectory $RootDir -PassThru
-                $setupProc.WaitForExit()
+            if (-not $agy -or -not $signed) {
+                $needAgySetup = $true
             }
         }
 
-        # Run server.ps1 directly inside this already-hidden PowerShell process to eliminate a second cold boot
-        if (-not (Test-Path $ServerScript -PathType Leaf)) {
-            exit 1
+        if (-not $portableReady -or $needAgySetup) {
+            if (-not $NoBrowser) {
+                # Show visible one-time setup console for portable Python download and/or Antigravity sign-in
+                $setupProc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$($MyInvocation.MyCommand.Path)`"", "-Action", "setup") -WorkingDirectory $RootDir -PassThru
+                $setupProc.WaitForExit()
+            } else {
+                $null = Ensure-ReaderPython -Quiet
+            }
         }
-        & $ServerScript -Port $Port -OpenBrowser:(-not $NoBrowser) -AutoShutdown
-        exit $LASTEXITCODE
+
+        if (-not $BrowserMode -and -not $NoBrowser) {
+            $desktopExe = Find-DesktopAppExe
+            if ($desktopExe) {
+                $env:AI_READER_PORT = [string]$Port
+                Start-Process -FilePath $desktopExe -WorkingDirectory $RootDir | Out-Null
+                exit 0
+            }
+        }
+
+        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown
+        exit $(if ($ok) { 0 } else { 1 })
     }
     "setup" {
+        $pyExe = Ensure-ReaderPython
+        Write-Host ("PYTHON_READY path=" + $pyExe) -ForegroundColor Green
         $res = Ensure-AntigravityCli -AllowInteractiveLogin
         Write-Host ("SETUP_DONE ready=" + $res.ready + " mode=" + $res.mode + " agyPath=" + $res.agyPath)
         exit $(if ($res.ready) { 0 } else { 1 })
@@ -431,6 +467,7 @@ switch ($Action) {
         exit 0
     }
     "start" {
+        $null = Ensure-ReaderPython -Quiet
         $null = Ensure-AntigravityCli
         $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown:$AutoShutdown
         exit $(if ($ok) { 0 } else { 1 })
@@ -441,11 +478,13 @@ switch ($Action) {
     }
     "restart" {
         $null = Stop-ReaderService
+        $null = Ensure-ReaderPython -Quiet
         $null = Ensure-AntigravityCli
         $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown:$AutoShutdown
         exit $(if ($ok) { 0 } else { 1 })
     }
     "interactive" {
+        $null = Ensure-ReaderPython
         $null = Ensure-AntigravityCli -AllowInteractiveLogin
         $cur = Get-ReaderStatus
         if (-not $cur.running) {
@@ -461,16 +500,17 @@ switch ($Action) {
             Write-Host "  [3] Stop Reader Service"
             Write-Host "  [4] Antigravity Sign-In / Re-check (agy login)"
             Write-Host "  [5] View Recent Server Logs"
+            Write-Host "  [6] Build / Launch Native Desktop App (Tauri v2)"
             Write-Host "  [0] Exit Panel"
             Write-Host ""
-            $choice = (Read-Host "Select an option [0-5]").Trim()
+            $choice = (Read-Host "Select an option [0-6]").Trim()
             switch ($choice) {
                 "1" { Open-ReaderInBrowser }
                 "2" {
                     $null = Stop-ReaderService
                     $null = Ensure-AntigravityCli
                     $null = Start-ReaderService -EnableAutoShutdown:$AutoShutdown
-                    try { $null = Invoke-RestMethod -Uri "$BaseUrl/api/antigravity/status?refresh=1" -Method GET -TimeoutSec 10 } catch {}
+                    try { $null = Invoke-LocalJsonRequest -Uri "$FastApiUrl/api/antigravity/status?refresh=1" -Method "GET" -TimeoutMs 10000 } catch {}
                 }
                 "3" { $null = Stop-ReaderService }
                 "4" {
@@ -478,7 +518,7 @@ switch ($Action) {
                     if (-not $agy) { $agy = Install-AntigravityCli }
                     if ($agy) {
                         & $agy login
-                        try { $null = Invoke-RestMethod -Uri "$BaseUrl/api/antigravity/status?refresh=1" -Method GET -TimeoutSec 10 } catch {}
+                        try { $null = Invoke-LocalJsonRequest -Uri "$FastApiUrl/api/antigravity/status?refresh=1" -Method "GET" -TimeoutMs 10000 } catch {}
                     }
                 }
                 "5" {
@@ -487,6 +527,21 @@ switch ($Action) {
                     Write-Host "--- server.err.log (last 20 lines) ---" -ForegroundColor Gray
                     if (Test-Path $ErrLogFile) { Get-Content $ErrLogFile -Tail 20 } else { Write-Host "(empty)" }
                     Read-Host "Press Enter to continue" | Out-Null
+                }
+                "6" {
+                    $desktopExe = Find-DesktopAppExe
+                    if (-not $desktopExe) {
+                        $buildScript = Join-Path $ScriptDir "build-desktop-win.ps1"
+                        if (Test-Path $buildScript -PathType Leaf) {
+                            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildScript
+                            $desktopExe = Find-DesktopAppExe
+                        }
+                    }
+                    if ($desktopExe) {
+                        $env:AI_READER_PORT = [string]$Port
+                        Start-Process -FilePath $desktopExe -WorkingDirectory $RootDir | Out-Null
+                        Write-Host "Launched native desktop app: $desktopExe" -ForegroundColor Green
+                    }
                 }
                 "0" { exit 0 }
                 default { Write-Host "Invalid selection." -ForegroundColor Yellow }

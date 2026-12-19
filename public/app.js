@@ -61,6 +61,7 @@ import {
   updateReaderScrollProgress,
   updateAnchorSentenceUI,
   openInSystemBrowser,
+  ensureEdgeVoicesLoaded,
   saveVoicePrefForLang,
   populateBrowserVoicePicker,
   stopAllPlayback,
@@ -618,13 +619,7 @@ function bindEvents() {
     });
   });
   el.btnDictPlay?.addEventListener("click", () => playSentenceAt(state.currentSentenceIdx, false));
-  el.btnDictSlow?.addEventListener("click", () => {
-    const prevSpeed = el.selectSpeed.value;
-    el.selectSpeed.value = "0.8";
-    playSentenceAt(state.currentSentenceIdx, false).finally(() => {
-      el.selectSpeed.value = prevSpeed;
-    });
-  });
+  el.btnDictSlow?.addEventListener("click", () => playSentenceAt(state.currentSentenceIdx, false, 0.8));
   el.btnDictPeek?.addEventListener("click", () => {
     const activeBody = el.articleContainer?.querySelector(
       `.ed-sentence[data-sent-idx="${state.currentSentenceIdx}"] .ed-sent-body`
@@ -776,7 +771,7 @@ function bindEvents() {
 
   if (el.btnVocabPopSpeak) {
     el.btnVocabPopSpeak.addEventListener("click", () => {
-      if (state.activePopoverVocabWord) speakSnippet(state.activePopoverVocabWord, false);
+      if (state.activePopoverVocabWord) speakSnippet(state.activePopoverVocabWord, false, el.btnVocabPopSpeak);
     });
   }
   if (el.btnVocabPopKnown) {
@@ -800,7 +795,7 @@ function bindEvents() {
 
   el.btnQwClose?.addEventListener("click", hideQuickWordPopover);
   el.btnQwSpeak?.addEventListener("click", () => {
-    if (state.activeQuickWordData?.word) speakSnippet(state.activeQuickWordData.word, false);
+    if (state.activeQuickWordData?.word) speakSnippet(state.activeQuickWordData.word, false, el.btnQwSpeak);
   });
   el.btnQwSave?.addEventListener("click", () => {
     if (!state.activeQuickWordData?.word) return;
@@ -1522,10 +1517,16 @@ async function init() {
   applyTypographySettings();
   syncAudioSpeedBadge();
 
+  const isDesktopApp =
+    Boolean(window.__TAURI_INTERNALS__) || new URLSearchParams(window.location.search).get("desktop") === "1";
+  document.body.classList.toggle("desktop-app-mode", isDesktopApp);
+
   if (navigator.webdriver === true) {
     el.idePreviewBanner?.classList.remove("hidden");
     el.btnOpenExternal?.classList.remove("hidden");
   }
+
+  ensureEdgeVoicesLoaded();
 
   // Fire Antigravity status check in parallel so first-paint Bookshelf never blocks on backend auth checks
   updateApiStatusIndicator();
