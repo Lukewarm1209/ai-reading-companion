@@ -10,12 +10,12 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%2012%2B-0f766e?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/Dependencies-Zero%20(Built--in%20OS%20Runtime)-e3120b?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/Dependencies-Zero%20(Built--in%20OS%20Runtime)-b24338?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/AI%20Engine-Antigravity%20Ultra%20%7C%20Gemini%20API-1d4ed8?style=flat-square" alt="AI Engine" />
   <img src="https://img.shields.io/badge/Formats-PDF%20%7C%20EPUB%20%7C%20Web%20URL%20%7C%20Text-b45309?style=flat-square" alt="Formats" />
 </p>
 
-A zero-dependency, locally hosted **multilingual AI reading companion** for magazines, books, academic papers, web articles, and e-books in **any language** (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, Arabic, and more). Reconstruct multi-column layouts into verbatim sentence-by-sentence bilingual study guides with side-by-side original PDF chart inspection, instant contextual word cards, karaoke read-along audio, blind-listening dictation, pronunciation coaching, and live streaming Q&A.
+A zero-dependency, locally hosted **multilingual AI reading companion** for magazines, books, academic papers, web articles, and e-books in **any language** (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, Arabic, and more). Reconstruct multi-column layouts into verbatim sentence-by-sentence bilingual study guides with side-by-side original PDF chart inspection, instant contextual word cards, calm sentence-level read-along audio, blind-listening dictation, pronunciation coaching, and live streaming Q&A.
 
 ---
 
@@ -57,13 +57,13 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 3. **Anti-Crutch Blur-to-Peek Mask, Warm Sepia Typography Studio & Full Keyboard / Media Controls**
    - **Blur-to-Peek Translation Mask**: Blur Chinese translations behind frosted glass so your brain processes the original language first; hover any paragraph, click it, or hold `Alt` to peek instantaneously.
-   - **Typography & Zen Focus Studio (`Aa`)**: Switch between **Light Paper**, **Warm Sepia**, and **Dark** themes, tune font size (`15px-26px`), line spacing, serif vs sans-serif typefaces, and standard/wide column widths, or collapse the Tutor sidebar for distraction-free reading.
+   - **Typography & Zen Focus Studio (`Aa`)**: Switch between **Soft Paper**, **Warm Sepia**, **Soft Sage Eye-Care**, and **Warm Dark** themes, tune font size (`15px-26px`), line spacing, serif vs sans-serif typefaces, and standard/wide column widths, or collapse the Tutor sidebar for distraction-free reading.
    - **Hardware Media Keys & Bluetooth Headphones**: Integrated with `navigator.mediaSession` plus single-key reader shortcuts.
 
 4. **Blind-Listening Dictation Trainer, Auto-Pause Shadowing Gaps & Commute Radio Playlist**
    - **Sentence Dictation Studio**: Mask the active sentence (full blind dictation or core-word Cloze blanks), type what you hear, and get instant **LCS word-level diff feedback** (accuracy %, green exact hits, red missed/misspelled words, and weak-form linking hints).
    - **Hands-Free Shadowing Silence Gaps**: Insert automatic post-sentence silence (`1.0x` or `1.3x` sentence duration, or fixed `3s`) with a live countdown so you can repeat every sentence aloud hands-free.
-   - **Multi-Article Radio Queue**: Queue multiple articles on the Bookshelf (or play the entire filtered list) for continuous cross-article listening, paired with **per-language neural voice selection**, **word-by-word karaoke highlighting**, and optional paragraph-batched **Gemini 3.8 Native TTS**.
+   - **Multi-Article Radio Queue**: Queue multiple articles on the Bookshelf (or play the entire filtered list) for continuous cross-article listening, paired with **per-language neural voice selection**, **steady eye-friendly sentence highlighting**, and optional paragraph-batched **Gemini 3.8 Native TTS**.
 
 5. **Multilingual Adaptive Grammar Tutor, AI Pronunciation Coaching & Post-Reading Output Loop**
    - **Dual AI Engines with Live Streaming**: Run key-free on **Antigravity Ultra** (via local `ConversationService` or standalone **Antigravity CLI `agy`** NDJSON streaming for real-time typewriter replies across **Gemini Helium / Hydrogen / Neon / Carbon**), or connect your own **Google Gemini API Key**.
@@ -144,7 +144,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 ## Testing
 
-See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 44-case verification matrix (static integrity, HTTP/ETag/SSRF security, multilingual CRUD & shelf index caching, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
+See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 46-case verification matrix (static integrity, HTTP/ETag/SSRF security, multilingual CRUD & shelf index caching, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
 
 - **Windows**:
   ```powershell
@@ -183,7 +183,7 @@ ai-reading-companion/
 │       └── create-app.sh   # Generates the local macOS AI Reader.app bundle with Retina .icns icon
 ├── public/
 │   ├── index.html          # Bookshelf + 3-pane split PDF/reader/tutor + quick word card, typography, dictation, SRS & practice UIs
-│   ├── styles.css          # Paper / Warm Sepia / Dark themes, blur-to-peek mask, 4-tier SRS highlights, dictation diff & responsive layout
+│   ├── styles.css          # Soft Paper / Warm Sepia / Soft Sage / Warm Dark themes, blur-to-peek mask, 4-tier SRS highlights, dictation diff & responsive layout
 │   ├── app.js              # Lemma stemming, quick word card, docked split PDF, typography/shortcuts, dictation LCS diff, shadowing gap & playlist queue
 │   ├── gemini.js           # Streaming Antigravity & Gemini API clients, cached contextual word-card lookup, pronunciation/quiz/writing evaluators
 │   ├── pdf-helper.js       # Client-side PDF thumbnail rendering & page range slicing
