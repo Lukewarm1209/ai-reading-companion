@@ -144,7 +144,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 ## Testing
 
-See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 46-case verification matrix (static integrity, HTTP/ETag/SSRF security, multilingual CRUD & shelf index caching, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
+See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 47-case verification matrix (static integrity, HTTP/ETag/SSRF security, multilingual CRUD & shelf index caching, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
 
 - **Windows**:
   ```powershell

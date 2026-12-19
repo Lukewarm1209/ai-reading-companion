@@ -157,11 +157,22 @@ window.GeminiService = (function () {
     return out;
   }
 
+  function makeAbortError() {
+    const err = new Error("Tutor generation stopped");
+    err.name = "AbortError";
+    return err;
+  }
+
   async function runAntigravityJob(payload, options = {}) {
+    const signal = options.signal || null;
+    if (signal && signal.aborted) {
+      throw makeAbortError();
+    }
     const startRes = await fetch("/api/antigravity/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal,
     });
     const startData = await startRes.json().catch(() => ({}));
     if (!startRes.ok || !startData.ok || !startData.jobId) {
@@ -178,8 +189,21 @@ window.GeminiService = (function () {
     let lastPartial = "";
     const deadline = Date.now() + 240000;
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, pollMs));
-      const pollRes = await fetch(`/api/antigravity/poll/${encodeURIComponent(jobId)}`);
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, pollMs);
+        if (signal) {
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(makeAbortError());
+          };
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+      const pollRes = await fetch(`/api/antigravity/poll/${encodeURIComponent(jobId)}`, { signal });
       const pollData = await pollRes.json().catch(() => ({}));
       if (!pollRes.ok) {
         throw new Error(pollData.error || `轮询 Antigravity 状态失败 (HTTP ${pollRes.status})`);
@@ -205,7 +229,7 @@ window.GeminiService = (function () {
   }
 
   // Relay through same-origin /api/gemini-proxy so built-in WebViews & system proxies always work
-  async function geminiHttpRequest(targetUrl, method = "POST", payloadObj = null) {
+  async function geminiHttpRequest(targetUrl, method = "POST", payloadObj = null, signal = null) {
     let res;
     try {
       res = await fetch("/api/gemini-proxy", {
@@ -216,13 +240,16 @@ window.GeminiService = (function () {
           method,
           body: payloadObj ? JSON.stringify(payloadObj) : "",
         }),
+        signal,
       });
-    } catch {
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
       // Fallback to direct browser fetch if local proxy endpoint isn't present
       res = await fetch(targetUrl, {
         method,
         headers: payloadObj ? { "Content-Type": "application/json" } : undefined,
         body: payloadObj ? JSON.stringify(payloadObj) : undefined,
+        signal,
       });
     }
 
@@ -266,7 +293,7 @@ window.GeminiService = (function () {
       `${s.baseUrl}/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(s.apiKey)}`;
 
     let activeModel = model;
-    let { ok, status, data } = await geminiHttpRequest(makeUrl(activeModel), "POST", payload);
+    let { ok, status, data } = await geminiHttpRequest(makeUrl(activeModel), "POST", payload, options.signal || null);
 
     // Self-heal if model ID was deprecated or unavailable (404 / not found / not supported)
     const errMsg = data?.error?.message || "";
@@ -279,7 +306,7 @@ window.GeminiService = (function () {
           saveSettings({ ttsModel: replacement });
         }
         activeModel = replacement;
-        const retry = await geminiHttpRequest(makeUrl(activeModel), "POST", payload);
+        const retry = await geminiHttpRequest(makeUrl(activeModel), "POST", payload, options.signal || null);
         ok = retry.ok;
         status = retry.status;
         data = retry.data;
@@ -927,6 +954,7 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
     mode = "auto", // "auto" | "grammar" | "meaning" | "vocab"
     recentHistory = [],
     onStreamDelta = null,
+    signal = null,
   }) {
     if (isUsingAntigravity()) {
       const s = getSettings();
@@ -944,6 +972,7 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
           recentHistory,
         },
         {
+          signal,
           onStreamDelta: onStreamDelta
             ? (rawPartial) => {
                 const md = extractPartialAnswerMarkdown(rawPartial);
@@ -1054,16 +1083,20 @@ ${langGuide}
 
     contents.push({ role: "user", parts: userParts });
 
-    const data = await callGenerateContent(s.qaModel, {
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents,
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema,
-        temperature: 0.25,
-        maxOutputTokens: 8192,
+    const data = await callGenerateContent(
+      s.qaModel,
+      {
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema,
+          temperature: 0.25,
+          maxOutputTokens: 8192,
+        },
       },
-    });
+      { signal }
+    );
 
     return JSON.parse(extractTextFromResponse(data));
   }

@@ -715,6 +715,7 @@ body.show-bilingual .ed-zh-block {
 
 /* Right Tutor Pane */
 .tutor-pane {
+  position: relative;
   background: var(--bg-panel);
   border-left: 1px solid var(--border-color);
   display: flex;
@@ -1570,9 +1571,9 @@ body.dark-mode .preview-banner {
   white-space: nowrap;
 }
 
-/* Spacious 2-Column Reader Workspace */
+/* Spacious 2-Column Reader Workspace (Resizable via --tutor-pane-width) */
 .workspace.workspace-reader {
-  grid-template-columns: minmax(0, 1fr) 400px;
+  grid-template-columns: minmax(340px, 1fr) var(--tutor-pane-width, 400px);
 }
 
 /* Dedicated Full-Page Bookshelf Management Center */
@@ -2881,7 +2882,7 @@ body.dark-mode .badge-coverage {
 
 /* Round 2 P0 #2: Side-by-Side Original PDF Companion Split-Screen Drawer */
 .workspace.workspace-reader.pdf-split-open {
-  grid-template-columns: minmax(290px, 28%) minmax(0, 1fr) 340px;
+  grid-template-columns: var(--pdf-pane-width, minmax(290px, 28%)) minmax(320px, 1fr) var(--tutor-pane-split-width, 340px);
 }
 .workspace.workspace-reader.pdf-split-open .player-bar {
   padding: 6px 10px;
@@ -2922,9 +2923,10 @@ body.dark-mode .badge-coverage {
   display: none;
 }
 .workspace.workspace-reader.pdf-split-open.tutor-collapsed {
-  grid-template-columns: minmax(380px, 46%) minmax(0, 1fr);
+  grid-template-columns: var(--pdf-pane-width, minmax(380px, 46%)) minmax(320px, 1fr);
 }
 .pdf-split-pane {
+  position: relative;
   background: var(--bg-panel);
   border-right: 1px solid var(--border-color);
   display: flex;
@@ -3273,4 +3275,312 @@ body.dark-mode .dict-word-miss {
   color: var(--econ-red);
   background: var(--accent-soft);
   font-weight: 700;
+}
+
+/* ============================================================
+   UX & Reading Flow Polish (v1.1): Splitters, Inline Notes,
+   Continue-Reading Bar, Non-Fighting Scroll & Micro-Animations
+   ============================================================ */
+
+/* P1-5: Draggable Resizable Pane Splitters */
+.pane-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  z-index: 26;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+.pane-resizer-right {
+  right: -3px;
+}
+.pane-resizer-left {
+  left: -3px;
+}
+.pane-resizer:hover,
+.pane-resizer.dragging {
+  background: var(--accent-border-soft);
+}
+body.is-resizing-panes,
+body.is-resizing-panes * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+/* P2-7: 2px Reader Scroll Progress Hairline & Bookshelf Continue-Reading Bar */
+.reader-scroll-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: transparent;
+  pointer-events: none;
+  overflow: hidden;
+}
+.reader-scroll-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--econ-red);
+  opacity: 0.72;
+  transition: width 0.08s linear;
+}
+
+.continue-reading-bar {
+  margin: 12px 24px 0;
+  padding: 9px 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--accent-border-soft);
+  border-left: 3.5px solid var(--econ-red);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  box-shadow: var(--shadow-sm);
+  flex-shrink: 0;
+}
+.continue-reading-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+.continue-reading-title {
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.continue-reading-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.continue-reading-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* P0-2: Floating Return-to-Spoken-Sentence Pill */
+.follow-speaking-pill {
+  position: sticky;
+  bottom: 18px;
+  align-self: center;
+  margin: 0 auto 16px;
+  z-index: 22;
+  background: var(--bg-card);
+  color: var(--econ-red);
+  border: 1px solid var(--accent-border-soft);
+  border-radius: 99px;
+  padding: 7px 15px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--shadow-lg);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.follow-speaking-pill:hover {
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+/* P0-1: Interactive Sentence Superscript Play Trigger */
+.ed-sentence-num {
+  cursor: pointer;
+  padding: 1px 3px;
+  border-radius: 3px;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.ed-sentence-num:hover {
+  opacity: 1;
+  color: var(--econ-red);
+  background: var(--accent-soft);
+}
+
+/* P1-6: Per-Paragraph On-Demand Translation Toggle in Monolingual Mode */
+.ed-para-zh-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 1px 6px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.34;
+  vertical-align: middle;
+  user-select: none;
+  transition: opacity 0.14s ease, color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.ed-paragraph:hover .ed-para-zh-btn,
+.ed-paragraph.para-zh-open .ed-para-zh-btn {
+  opacity: 0.96;
+}
+.ed-paragraph.para-zh-open .ed-para-zh-btn {
+  color: var(--econ-red);
+  border-color: var(--accent-border-soft);
+  background: var(--accent-soft);
+}
+body.show-bilingual .ed-para-zh-btn {
+  display: none;
+}
+.ed-paragraph.para-zh-open .ed-zh-block {
+  display: block;
+}
+
+/* P0-4: Inline Sentence Sticky-Note Editor & Undoable Toast Action */
+.ed-inline-note-editor {
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--accent-border-soft);
+  border-left: 3px solid var(--econ-red);
+  border-radius: 0 8px 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  box-shadow: var(--shadow-sm);
+}
+.ed-inline-note-head {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ed-inline-note-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 52px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-paper);
+  color: var(--text-main);
+  font-size: 13px;
+  line-height: 1.52;
+  font-family: inherit;
+}
+.ed-inline-note-input:focus {
+  outline: none;
+  border-color: var(--econ-red);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+.ed-inline-note-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.toast-action-btn {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fde68a;
+  border: 1px solid rgba(253, 230, 138, 0.42);
+  border-radius: 5px;
+  padding: 2px 9px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease;
+}
+.toast-action-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+/* P1-5 & P0-3: Bidirectional Chat Sentence Jump & Tutor Stop State */
+.msg-anchor-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--econ-red);
+  cursor: pointer;
+  text-align: left;
+}
+.msg-anchor-jump:hover {
+  text-decoration: underline;
+}
+
+@keyframes flashLocate {
+  0%, 100% {
+    box-shadow: none;
+  }
+  32% {
+    box-shadow: 0 0 0 3px var(--accent-border-soft);
+  }
+}
+.ed-sentence.flash-locate {
+  animation: flashLocate 1.1s ease;
+}
+
+.composer-send-btn.is-stopping {
+  background: var(--bg-card);
+  color: var(--econ-red);
+  border: 1.5px solid var(--econ-red);
+}
+.composer-send-btn.is-stopping:hover {
+  background: var(--accent-soft);
+}
+
+/* P2-8: 120ms Gentle Popover Micro-Animations & TTS Synthesis Loading Pulse */
+@keyframes popoverEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes synthPulse {
+  from {
+    opacity: 0.96;
+  }
+  to {
+    opacity: 0.56;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio-popover:not(.hidden),
+  .quick-word-popover:not(.hidden),
+  .vocab-hit-popover:not(.hidden),
+  .selection-toolbar:not(.hidden),
+  .ed-inline-note-editor,
+  .follow-speaking-pill:not(.hidden),
+  .toast {
+    animation: popoverEnter 0.13s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .is-synthesizing {
+    animation: synthPulse 0.7s ease-in-out infinite alternate;
+  }
 }

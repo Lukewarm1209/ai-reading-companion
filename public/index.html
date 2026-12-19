@@ -152,6 +152,8 @@
         </div>
       </div>
 
+      <div id="continueReadingBar" class="continue-reading-bar hidden"></div>
+
       <div id="shelfCardsContainer" class="shelf-cards-scroll"></div>
     </section>
   </div>
@@ -180,6 +182,7 @@
         <div id="pdfSplitLoading" class="muted-small">正在加载原刊 PDF 页面…</div>
         <canvas id="pdfSplitCanvas"></canvas>
       </div>
+      <div id="pdfSplitResizer" class="pane-resizer pane-resizer-right" title="拖拽调节原刊分屏宽度（双击恢复默认）"></div>
     </aside>
 
     <!-- Center Reader Stage -->
@@ -220,6 +223,9 @@
           <button type="button" id="btnArticleMorePopover" class="icon-btn" title="导出双语讲义、切换上下篇与修改分类">⋯</button>
           <button type="button" id="btnToggleTutorPane" class="icon-btn" title="收起或展开右侧外教栏 (快捷键 F)">◨</button>
         </div>
+        <div class="reader-scroll-track" aria-hidden="true">
+          <div id="readerScrollProgressFill" class="reader-scroll-fill"></div>
+        </div>
       </div>
 
       <!-- Blind-Listening & Sentence Dictation Trainer -->
@@ -258,10 +264,15 @@
       <article id="articleContainer" class="editorial-article">
         <!-- Populated dynamically by app.js -->
       </article>
+
+      <button type="button" id="btnFollowSpeaking" class="follow-speaking-pill hidden" title="回到当前朗读句并恢复自动跟随">
+        📍 回到当前朗读句
+      </button>
     </main>
 
     <!-- Right Tutor Pane: Context-Aware Text & Voice Interruption Q&A -->
-    <section class="tutor-pane">
+    <section class="tutor-pane" id="tutorPane">
+      <div id="tutorPaneResizer" class="pane-resizer pane-resizer-left" title="拖拽调节外教面板宽度（双击恢复默认）"></div>
       <div class="tutor-header">
         <div class="tutor-title">🎓 AI 随身精读外教</div>
         <button id="btnClearChat" class="btn-link" title="清空当前文章对话">清空对话</button>

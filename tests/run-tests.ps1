@@ -249,7 +249,7 @@ Invoke-TestCase "TC-045" "Grammar / Meaning / Vocab study modes stay silent by d
             Assert-True ($call -match 'autoSpeak:\s*false') "Study-mode submitTutorQuestion call missing autoSpeak: false -> $call"
         }
     }
-    Assert-True ($appJs -match 'data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true\)') "Manual bubble replay button missing"
+    Assert-True ($appJs -match 'data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true(?:,\s*btn)?\)') "Manual bubble replay button missing"
 }
 
 Invoke-TestCase "TC-046" "Eye-friendly palette, 4-theme Sage support & zero red word highlight during TTS" {
@@ -262,6 +262,21 @@ Invoke-TestCase "TC-046" "Eye-friendly palette, 4-theme Sage support & zero red 
     Assert-True ($appJs -match 'classList\.toggle\("sage-mode"') "Missing sage-mode toggle in app.js"
     Assert-True ($appJs -notmatch 'activateKaraokeOnSentence|highlightKaraokeAtChar') "Word-level karaoke red highlight hook still present in app.js"
     Assert-True ($css -notmatch '\.ed-karaoke-word\.speaking\s*\{[^}]*background:\s*var\(--econ-red\)') "Red background still applied to .ed-karaoke-word.speaking"
+}
+
+Invoke-TestCase "TC-047" "UX flow polish: zero blocking prompt/confirm, dblclick lookup, splitters, abort & anchors" {
+    $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
+    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    $gemJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\gemini.js"), [System.Text.Encoding]::UTF8)
+    Assert-True ($appJs -notmatch '\b(window\.)?(prompt|confirm)\s*\(') "Found blocking native prompt() or confirm() in app.js"
+    Assert-True ($appJs -notmatch 'dblclick",\s*\(\)\s*=>\s*\{\s*playSentenceAt') "dblclick on sentence still hijacks word selection for TTS"
+    foreach ($hook in @("openInlineSentenceNoteEditor", "deleteArticleWithUndo", "initPaneResizers", "AbortController", "data-jump-sent", "data-toggle-para-zh", "data-play-sent")) {
+        Assert-True ($appJs.Contains($hook)) "Missing UX hook '$hook' in app.js"
+    }
+    foreach ($domId in @("continueReadingBar", "readerScrollProgressFill", "btnFollowSpeaking", "pdfSplitResizer", "tutorPaneResizer")) {
+        Assert-True ($html.Contains("id=`"$domId`"")) "Missing DOM ID '$domId' in index.html"
+    }
+    Assert-True ($gemJs -match 'AbortError' -and $gemJs -match 'signal') "Missing AbortSignal cancellation support in gemini.js"
 }
 
 # ============================================================

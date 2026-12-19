@@ -148,7 +148,7 @@ class StaticAndFrontendContractTests(unittest.TestCase):
             call = m.group(0)
             if re.search(r'mode:\s*"(grammar|meaning|vocab)"', call) or "labels[mode]" in call:
                 self.assertRegex(call, r"autoSpeak:\s*false", f"Missing autoSpeak: false in {call}")
-        self.assertRegex(app_js, r"data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true\)")
+        self.assertRegex(app_js, r"data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true(?:,\s*btn)?\)")
 
     def test_tc046_eye_friendly_themes_and_no_red_word_highlight(self):
         css = (ROOT_DIR / "public" / "styles.css").read_text(encoding="utf-8")
@@ -162,6 +162,32 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         self.assertIn('classList.toggle("sage-mode"', app_js)
         self.assertIsNone(re.search(r"activateKaraokeOnSentence|highlightKaraokeAtChar", app_js))
         self.assertIsNone(re.search(r"\.ed-karaoke-word\.speaking\s*\{[^}]*background:\s*var\(--econ-red\)", css))
+
+    def test_tc047_ux_flow_polish_contracts(self):
+        html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        gem_js = (ROOT_DIR / "public" / "gemini.js").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"\b(?:window\.)?(?:prompt|confirm)\s*\(", app_js))
+        self.assertIsNone(re.search(r'dblclick",\s*\(\)\s*=>\s*\{\s*playSentenceAt', app_js))
+        for hook in (
+            "openInlineSentenceNoteEditor",
+            "deleteArticleWithUndo",
+            "initPaneResizers",
+            "AbortController",
+            "data-jump-sent",
+            "data-toggle-para-zh",
+            "data-play-sent",
+        ):
+            self.assertIn(hook, app_js)
+        for dom_id in (
+            "continueReadingBar",
+            "readerScrollProgressFill",
+            "btnFollowSpeaking",
+            "pdfSplitResizer",
+            "tutorPaneResizer",
+        ):
+            self.assertIn(f'id="{dom_id}"', html)
+        self.assertIn("AbortError", gem_js)
 
 
 class ServerMacApiTests(unittest.TestCase):

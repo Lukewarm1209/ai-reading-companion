@@ -116,6 +116,19 @@
   let pdfParseCancelRequested = false;
   let globalDragDepth = 0;
 
+  // UX flow state: double-click lookup guard, non-fighting scroll, undoable delete, tutor abort, per-paragraph translation
+  const LAST_OPENED_ART_KEY = "ai_reader_last_opened_id";
+  const PANE_WIDTHS_KEY = "ai_reader_pane_widths_v1";
+  let lastDblClickLookupTs = 0;
+  let userDetachedScroll = false;
+  let programmaticScrollUntil = 0;
+  let pendingArticleDeletion = null;
+  let dismissedContinueId = "";
+  let activeTutorAbortCtrl = null;
+  let tutorStreamAutoFollow = true;
+  let openParaZhArticleId = "";
+  const openParaZhSet = new Set();
+
   // DOM References
   const el = {
     btnNavShelf: document.getElementById("btnNavShelf"),
@@ -142,10 +155,13 @@
     btnPlayQueueNow: document.getElementById("btnPlayQueueNow"),
     btnClearQueue: document.getElementById("btnClearQueue"),
     btnResetFilters: document.getElementById("btnResetFilters"),
+    continueReadingBar: document.getElementById("continueReadingBar"),
     shelfCardsContainer: document.getElementById("shelfCardsContainer"),
 
     readerWorkspace: document.getElementById("readerWorkspace"),
+    readerPane: document.getElementById("readerPane"),
     pdfSplitPane: document.getElementById("pdfSplitPane"),
+    pdfSplitResizer: document.getElementById("pdfSplitResizer"),
     pdfSplitFileName: document.getElementById("pdfSplitFileName"),
     btnPdfSplitPrev: document.getElementById("btnPdfSplitPrev"),
     pdfSplitPageLabel: document.getElementById("pdfSplitPageLabel"),
@@ -199,6 +215,10 @@
     btnEditCurrentArticleMeta: document.getElementById("btnEditCurrentArticleMeta"),
     btnTypographyPopover: document.getElementById("btnTypographyPopover"),
     btnToggleTutorPane: document.getElementById("btnToggleTutorPane"),
+    readerScrollProgressFill: document.getElementById("readerScrollProgressFill"),
+    btnFollowSpeaking: document.getElementById("btnFollowSpeaking"),
+    tutorPane: document.getElementById("tutorPane"),
+    tutorPaneResizer: document.getElementById("tutorPaneResizer"),
     ttsStatusText: document.getElementById("ttsStatusText"),
 
     dictationPanel: document.getElementById("dictationPanel"),
@@ -391,12 +411,36 @@
   };
 
   // Utility Helpers
-  function showToast(msg, durationMs = 3200) {
+  function showToast(msg, durationMs = 3200, actionOpt = null) {
     const div = document.createElement("div");
     div.className = "toast";
-    div.textContent = msg;
+    const span = document.createElement("span");
+    span.textContent = msg;
+    div.appendChild(span);
+
+    let removed = false;
+    const dismiss = () => {
+      if (removed) return;
+      removed = true;
+      div.remove();
+    };
+
+    if (actionOpt && actionOpt.label && typeof actionOpt.onAction === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action-btn";
+      btn.textContent = actionOpt.label;
+      btn.addEventListener("click", () => {
+        if (removed) return;
+        dismiss();
+        actionOpt.onAction();
+      });
+      div.appendChild(btn);
+    }
+
     el.toastContainer.appendChild(div);
-    setTimeout(() => div.remove(), durationMs);
+    setTimeout(dismiss, durationMs);
+    return dismiss;
   }
 
   function escapeHtml(str) {
@@ -894,10 +938,12 @@
     if (triggerBtn) {
       const r = triggerBtn.getBoundingClientRect();
       const popW = popEl.offsetWidth || 312;
+      const popH = popEl.offsetHeight || 240;
       const left = Math.max(12, Math.min(window.innerWidth - popW - 12, r.right - popW));
+      const top = Math.max(58, Math.min(window.innerHeight - popH - 12, r.bottom + 8));
       popEl.style.right = "auto";
       popEl.style.left = `${Math.round(left)}px`;
-      popEl.style.top = `${Math.round(r.bottom + 8)}px`;
+      popEl.style.top = `${Math.round(top)}px`;
     }
   }
 
@@ -1168,6 +1214,51 @@
       el.btnResetFilters.classList.toggle("hidden", !hasFilter);
     }
 
+    // 4b. Continue-Reading Top Strip (P2-7)
+    if (el.continueReadingBar) {
+      const lastOpenedId = localStorage.getItem(LAST_OPENED_ART_KEY) || "";
+      const isInProgress = (a) =>
+        a && a.studyStatus !== "done" && ((a.progressPct || 0) > 0 || (a.lastSentenceIdx || 0) > 0);
+      let resumeCandidate = lastOpenedId ? articles.find((a) => a.id === lastOpenedId && isInProgress(a)) : null;
+      if (!resumeCandidate) {
+        resumeCandidate = articles
+          .filter(isInProgress)
+          .slice()
+          .sort((a, b) => (b.progressPct || 0) - (a.progressPct || 0))[0] || null;
+      }
+
+      if (resumeCandidate && !qLower && resumeCandidate.id !== dismissedContinueId) {
+        const sentPos = Math.min(resumeCandidate._sentCount || 1, (resumeCandidate.lastSentenceIdx || 0) + 1);
+        const totalSents = resumeCandidate._sentCount || 1;
+        const pct = resumeCandidate.progressPct || Math.max(2, Math.round((sentPos / totalSents) * 100));
+        el.continueReadingBar.innerHTML = `
+          <div class="continue-reading-info">
+            <span>📖 上次读到：</span>
+            <span class="continue-reading-title">${escapeHtml(resumeCandidate.title)}</span>
+            <span class="continue-reading-meta">· 第 ${sentPos}/${totalSents} 句 (${pct}%)</span>
+          </div>
+          <div class="continue-reading-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-continue-read="${escapeHtml(
+              resumeCandidate.id
+            )}">▶ 继续精读</button>
+            <button type="button" class="icon-action-btn" data-dismiss-continue="${escapeHtml(
+              resumeCandidate.id
+            )}" title="暂时收起">×</button>
+          </div>
+        `;
+        el.continueReadingBar.classList.remove("hidden");
+        el.continueReadingBar.querySelector("[data-continue-read]")?.addEventListener("click", () => {
+          selectArticle(resumeCandidate.id, true);
+        });
+        el.continueReadingBar.querySelector("[data-dismiss-continue]")?.addEventListener("click", () => {
+          dismissedContinueId = resumeCandidate.id;
+          el.continueReadingBar.classList.add("hidden");
+        });
+      } else {
+        el.continueReadingBar.classList.add("hidden");
+      }
+    }
+
     // 5. Render Cards (Grouped by Category or Flat Grid)
     if (!el.shelfCardsContainer) return;
     if (finalArticles.length === 0) {
@@ -1340,22 +1431,64 @@
     });
 
     el.shelfCardsContainer.querySelectorAll("[data-del-art]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.getAttribute("data-del-art");
-        const art = articles.find((a) => a.id === id);
-        if (!art || !confirm(`确定从书架删除《${art.title}》吗？`)) return;
-        await fetch(`/api/articles/${encodeURIComponent(art.id)}`, { method: "DELETE" }).catch(() => {});
-        articles = articles.filter((a) => a.id !== art.id);
-        if (articles.length === 0) {
-          articles = [normalizeArticleRecord(structuredClone(window.SAMPLE_ECONOMIST_ARTICLE))];
-          await saveArticleToDisk(articles[0]);
-        }
-        if (currentArticle && currentArticle.id === art.id) {
-          selectArticle(articles[0].id, false);
-        }
-        renderArticleShelf();
-        showToast("已删除文章");
+      btn.addEventListener("click", () => {
+        deleteArticleWithUndo(btn.getAttribute("data-del-art"));
       });
+    });
+  }
+
+  function commitPendingArticleDeletion(keepalive = false) {
+    if (!pendingArticleDeletion) return;
+    const { article, timerId, insertedFallbackDemo } = pendingArticleDeletion;
+    pendingArticleDeletion = null;
+    clearTimeout(timerId);
+    fetch(`/api/articles/${encodeURIComponent(article.id)}`, { method: "DELETE", keepalive }).catch(() => {});
+    if (insertedFallbackDemo && articles.length === 1 && articles[0].id === insertedFallbackDemo.id) {
+      saveArticleToDisk(insertedFallbackDemo);
+    }
+  }
+
+  function deleteArticleWithUndo(articleId) {
+    const idx = articles.findIndex((a) => a.id === articleId);
+    if (idx < 0) return;
+    // Commit any previous pending deletion before staging a new one
+    commitPendingArticleDeletion(false);
+
+    const removedArt = articles[idx];
+    articles.splice(idx, 1);
+
+    let insertedFallbackDemo = null;
+    if (articles.length === 0) {
+      insertedFallbackDemo = normalizeArticleRecord(structuredClone(window.SAMPLE_ECONOMIST_ARTICLE));
+      articles = [insertedFallbackDemo];
+    }
+    if (currentArticle && currentArticle.id === removedArt.id) {
+      selectArticle(articles[0].id, false);
+    }
+    renderArticleShelf();
+
+    const shortTitle =
+      removedArt.title && removedArt.title.length > 26 ? removedArt.title.slice(0, 26) + "…" : removedArt.title;
+    const timerId = setTimeout(() => {
+      commitPendingArticleDeletion(false);
+    }, 5200);
+
+    pendingArticleDeletion = { article: removedArt, index: idx, timerId, insertedFallbackDemo };
+
+    showToast(`已移出《${shortTitle}》`, 5200, {
+      label: "↩ 撤销",
+      onAction: () => {
+        if (!pendingArticleDeletion || pendingArticleDeletion.article.id !== removedArt.id) return;
+        clearTimeout(pendingArticleDeletion.timerId);
+        if (insertedFallbackDemo) {
+          articles = articles.filter((a) => a.id !== insertedFallbackDemo.id);
+        }
+        const restoreAt = Math.min(articles.length, Math.max(0, idx));
+        articles.splice(restoreAt, 0, removedArt);
+        pendingArticleDeletion = null;
+        renderArticleShelf();
+        showToast("已恢复文章至书架", 2200);
+      },
     });
   }
 
@@ -1644,11 +1777,15 @@
     }
     el.vocabHitPopover.classList.remove("hidden");
     const rect = markEl.getBoundingClientRect();
-    const popWidth = 300;
+    const popWidth = el.vocabHitPopover.offsetWidth || 300;
+    const popHeight = el.vocabHitPopover.offsetHeight || 155;
     const left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, rect.left + rect.width / 2 - popWidth / 2));
-    const top = rect.bottom + 8 + 165 > window.innerHeight ? Math.max(60, rect.top - 155) : rect.bottom + 8;
-    el.vocabHitPopover.style.left = `${left}px`;
-    el.vocabHitPopover.style.top = `${top}px`;
+    const top =
+      rect.bottom + 8 + popHeight > window.innerHeight - 12
+        ? Math.max(58, rect.top - popHeight - 8)
+        : rect.bottom + 8;
+    el.vocabHitPopover.style.left = `${Math.round(left)}px`;
+    el.vocabHitPopover.style.top = `${Math.round(top)}px`;
   }
 
   function hideVocabHitPopover() {
@@ -1737,12 +1874,16 @@
     const myReq = ++quickWordReqToken;
 
     const positionPopover = () => {
-      const popWidth = 330;
+      const popWidth = el.quickWordPopover.offsetWidth || 330;
+      const popHeight = el.quickWordPopover.offsetHeight || 185;
       const r = anchorRect || { left: window.innerWidth / 2 - 40, width: 80, top: 180, bottom: 205 };
       const left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, r.left + r.width / 2 - popWidth / 2));
-      const top = r.bottom + 10 + 195 > window.innerHeight ? Math.max(60, r.top - 185) : r.bottom + 10;
-      el.quickWordPopover.style.left = `${left}px`;
-      el.quickWordPopover.style.top = `${top}px`;
+      const top =
+        r.bottom + 10 + popHeight > window.innerHeight - 12
+          ? Math.max(58, r.top - popHeight - 10)
+          : r.bottom + 10;
+      el.quickWordPopover.style.left = `${Math.round(left)}px`;
+      el.quickWordPopover.style.top = `${Math.round(top)}px`;
     };
 
     const applyCardData = (data) => {
@@ -1824,8 +1965,17 @@
     if (switchToReader && found._isSummary) {
       found = (await ensureFullArticleLoaded(found.id)) || found;
     }
+    if (openParaZhArticleId !== found.id) {
+      openParaZhArticleId = found.id;
+      openParaZhSet.clear();
+    }
+    userDetachedScroll = false;
+    el.btnFollowSpeaking?.classList.add("hidden");
     normalizeArticleRecord(found);
     currentArticle = found;
+    if (switchToReader) {
+      localStorage.setItem(LAST_OPENED_ART_KEY, currentArticle.id);
+    }
 
     if (el.navReaderTitle) {
       el.navReaderTitle.textContent = currentArticle.title;
@@ -1862,6 +2012,7 @@
     if (switchToReader) {
       switchMainView("reader");
       updateAnchorSentenceUI(restoredIdx, restoredIdx > 0, false);
+      requestAnimationFrame(() => updateReaderScrollProgress());
     } else {
       updateAnchorSentenceUI(restoredIdx, false, false);
       if (activeView === "shelf") {
@@ -1877,7 +2028,7 @@
     const annotations = currentArticle.annotations || {};
 
     const paragraphsHtml = (currentArticle.paragraphs || [])
-      .map((p) => {
+      .map((p, pIdx) => {
         const paraNotes = [];
         const sentencesHtml = (p.sentences || [])
           .map((s) => {
@@ -1887,7 +2038,7 @@
             if (ann.note) {
               paraNotes.push({ idx, note: ann.note });
             }
-            return `<span class="ed-sentence${hlCls}" data-sent-idx="${idx}"><sup class="ed-sentence-num">${idx + 1}</sup><span class="ed-sent-body">${renderSentenceBodyWithVocab(
+            return `<span class="ed-sentence${hlCls}" data-sent-idx="${idx}"><sup class="ed-sentence-num" data-play-sent="${idx}" title="点击朗读本句（Shift+点击从本句连续朗读）">${idx + 1}</sup><span class="ed-sent-body">${renderSentenceBodyWithVocab(
               s.en,
               vocabMatchers
             )}</span></span> `;
@@ -1912,9 +2063,14 @@
           .filter(Boolean)
           .join(" ");
 
+        const paraToggleBtn = zhJoined
+          ? `<button type="button" class="ed-para-zh-btn" data-toggle-para-zh="${pIdx}" title="单独展开或收起本段中文译文">译</button>`
+          : "";
+        const openCls = openParaZhSet.has(pIdx) ? " para-zh-open" : "";
+
         return `
-          <div class="ed-paragraph">
-            <div class="ed-en-block">${sentencesHtml}</div>
+          <div class="ed-paragraph${openCls}" data-para-idx="${pIdx}">
+            <div class="ed-en-block">${sentencesHtml}${paraToggleBtn}</div>
             ${notesHtml}
             ${zhJoined ? `<div class="ed-zh-block">${zhJoined}</div>` : ""}
           </div>
@@ -1999,10 +2155,39 @@
       });
     }
 
-    // Bind sentence click & double-click events
+    // Bind sentence superscript number click for intentional playback (Shift+Click for continuous)
+    el.articleContainer.querySelectorAll("[data-play-sent]").forEach((numEl) => {
+      numEl.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const sIdx = parseInt(numEl.getAttribute("data-play-sent"), 10);
+        if (Number.isNaN(sIdx)) return;
+        updateAnchorSentenceUI(sIdx, false, true);
+        playSentenceAt(sIdx, Boolean(ev.shiftKey));
+      });
+    });
+
+    // Bind per-paragraph translation toggle in monolingual mode (P1-6)
+    el.articleContainer.querySelectorAll("[data-toggle-para-zh]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const pIdx = parseInt(btn.getAttribute("data-toggle-para-zh"), 10);
+        if (Number.isNaN(pIdx)) return;
+        const paraEl = btn.closest(".ed-paragraph");
+        if (!paraEl) return;
+        const nowOpen = !paraEl.classList.contains("para-zh-open");
+        paraEl.classList.toggle("para-zh-open", nowOpen);
+        if (nowOpen) openParaZhSet.add(pIdx);
+        else openParaZhSet.delete(pIdx);
+      });
+    });
+
+    // Bind sentence click & natural double-click word lookup (P0-1)
     el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
       const idx = parseInt(span.getAttribute("data-sent-idx"), 10);
       span.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-play-sent]") || ev.target.closest("[data-toggle-para-zh]")) return;
         if (ev.altKey) {
           ev.preventDefault();
           ev.stopPropagation();
@@ -2034,8 +2219,22 @@
         }
       });
 
-      span.addEventListener("dblclick", () => {
-        playSentenceAt(idx, true);
+      span.addEventListener("dblclick", (ev) => {
+        if (ev.target.closest("[data-play-sent]") || ev.target.closest("[data-toggle-para-zh]")) return;
+        const sel = window.getSelection();
+        const rawSel = sel ? sel.toString().trim() : "";
+        const cleanWord = rawSel.replace(/^['"“”‘’(\[{]+|['"“”‘’)\]}.,!?;:]+$/g, "").trim();
+        if (cleanWord && cleanWord.length >= 2 && cleanWord.length <= 36 && !/\s/.test(cleanWord)) {
+          lastDblClickLookupTs = Date.now();
+          el.selectionToolbar.classList.add("hidden");
+          updateAnchorSentenceUI(idx, false, true);
+          const anchorRect = sel && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
+          openQuickWordCard({
+            word: cleanWord,
+            sentence: flatSentences[idx]?.en || "",
+            anchorRect,
+          });
+        }
       });
     });
 
@@ -2060,7 +2259,7 @@
     el.articleContainer.querySelectorAll("[data-edit-note]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const sIdx = parseInt(btn.getAttribute("data-edit-note"), 10);
-        promptAndSaveSentenceNote(sIdx);
+        openInlineSentenceNoteEditor(sIdx);
       });
     });
     el.articleContainer.querySelectorAll("[data-del-note]").forEach((btn) => {
@@ -2082,7 +2281,7 @@
     el.articleContainer.querySelectorAll("[data-vocab-speak]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const v = currentArticle.vocabulary[parseInt(btn.getAttribute("data-vocab-speak"), 10)];
-        if (v) speakSnippet(v.word);
+        if (v) speakSnippet(v.word, false, btn);
       });
     });
 
@@ -2103,6 +2302,67 @@
     });
   }
 
+  function scrollSentenceComfortably(span, forceCenter = false) {
+    if (!span || !el.readerPane) return;
+    const paneRect = el.readerPane.getBoundingClientRect();
+    if (!paneRect.height) return;
+    const spanRect = span.getBoundingClientRect();
+    const topSafe = paneRect.top + 66;
+    const bottomSafe = paneRect.bottom - Math.max(92, paneRect.height * 0.24);
+    if (!forceCenter && spanRect.top >= topSafe && spanRect.bottom <= bottomSafe) {
+      return;
+    }
+    const targetOffset = forceCenter ? paneRect.height * 0.36 : paneRect.height * 0.28;
+    const delta = spanRect.top - (paneRect.top + targetOffset);
+    programmaticScrollUntil = Date.now() + 580;
+    el.readerPane.scrollTo({
+      top: Math.max(0, el.readerPane.scrollTop + delta),
+      behavior: "smooth",
+    });
+  }
+
+  function updateReaderScrollProgress() {
+    if (!el.readerPane) return;
+    const maxScroll = el.readerPane.scrollHeight - el.readerPane.clientHeight;
+    const pct = maxScroll <= 2 ? 100 : Math.min(100, Math.max(0, (el.readerPane.scrollTop / maxScroll) * 100));
+    if (el.readerScrollProgressFill) {
+      el.readerScrollProgressFill.style.width = `${pct.toFixed(1)}%`;
+    }
+
+    if (!isPlayingArticle || Date.now() <= programmaticScrollUntil) return;
+    const activeSpan = el.articleContainer?.querySelector(`.ed-sentence[data-sent-idx="${currentSentenceIdx}"]`);
+    if (!activeSpan) return;
+    const paneRect = el.readerPane.getBoundingClientRect();
+    const sRect = activeSpan.getBoundingClientRect();
+    const outOfView = sRect.bottom < paneRect.top + 56 || sRect.top > paneRect.bottom - 24;
+    if (outOfView) {
+      userDetachedScroll = true;
+      if (el.btnFollowSpeaking) {
+        el.btnFollowSpeaking.textContent = `📍 回到第 #${currentSentenceIdx + 1} 句`;
+        el.btnFollowSpeaking.classList.remove("hidden");
+      }
+    } else if (userDetachedScroll) {
+      userDetachedScroll = false;
+      el.btnFollowSpeaking?.classList.add("hidden");
+    }
+  }
+
+  function jumpToSentenceAndFlash(targetIdx) {
+    if (!flatSentences.length) return;
+    const clamped = Math.max(0, Math.min(flatSentences.length - 1, targetIdx));
+    userDetachedScroll = false;
+    el.btnFollowSpeaking?.classList.add("hidden");
+    updateAnchorSentenceUI(clamped, false, true);
+    const span = el.articleContainer?.querySelector(`.ed-sentence[data-sent-idx="${clamped}"]`);
+    if (span) {
+      scrollSentenceComfortably(span, true);
+      span.classList.remove("flash-locate");
+      void span.offsetWidth;
+      span.classList.add("flash-locate");
+      setTimeout(() => span.classList.remove("flash-locate"), 1200);
+    }
+  }
+
   function updateAnchorSentenceUI(idx, scrollIntoView = true, persistProgress = true) {
     if (!flatSentences.length) return;
     const clamped = Math.max(0, Math.min(flatSentences.length - 1, idx));
@@ -2113,13 +2373,24 @@
       resetShadowingRecordingState();
     }
 
+    let activeSpan = null;
     el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
       const sIdx = parseInt(span.getAttribute("data-sent-idx"), 10);
-      span.classList.toggle("active", sIdx === clamped);
-      if (sIdx === clamped && scrollIntoView) {
-        span.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
+      const isAct = sIdx === clamped;
+      span.classList.toggle("active", isAct);
+      if (isAct) activeSpan = span;
     });
+
+    if (activeSpan && scrollIntoView) {
+      if (isPlayingArticle && userDetachedScroll) {
+        if (el.btnFollowSpeaking) {
+          el.btnFollowSpeaking.textContent = `📍 回到第 #${clamped + 1} 句`;
+          el.btnFollowSpeaking.classList.remove("hidden");
+        }
+      } else {
+        scrollSentenceComfortably(activeSpan, false);
+      }
+    }
 
     const sentObj = flatSentences[clamped];
     el.anchorIndexLabel.textContent = `#${clamped + 1} / ${flatSentences.length}`;
@@ -2130,6 +2401,7 @@
     }
 
     if (persistProgress && currentArticle) {
+      localStorage.setItem(LAST_OPENED_ART_KEY, currentArticle.id);
       scheduleProgressSave(currentArticle, clamped, flatSentences.length);
     }
   }
@@ -2347,6 +2619,9 @@
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
+    userDetachedScroll = false;
+    el.btnFollowSpeaking?.classList.add("hidden");
+    el.btnPlayPause?.classList.remove("is-synthesizing");
     updatePlayButtonUI();
   }
 
@@ -2517,6 +2792,7 @@
           playedAsParagraph = true;
           const paraText = group.map((item) => item.en).join(" ");
           const paraKey = `${currentArticle.id}_p${sent.pIdx}`;
+          el.btnPlayPause?.classList.add("is-synthesizing");
           el.ttsStatusText.textContent = `正在由 Gemini TTS 整段合成第 ${sent.pIdx + 1} 段（共 ${group.length} 句，节省额度）…`;
           blobUrl = await window.GeminiService.synthesizeSpeech(paraText, paraKey);
         }
@@ -2524,6 +2800,7 @@
 
       // 3. Single-sentence fallback (loop mode, single sentence play, or mid-paragraph start)
       if (!blobUrl) {
+        el.btnPlayPause?.classList.add("is-synthesizing");
         el.ttsStatusText.textContent = `正在由 Gemini TTS 合成第 ${idx + 1} 句…`;
         blobUrl = await window.GeminiService.synthesizeSpeech(sent.en, cacheKey);
       }
@@ -2572,12 +2849,14 @@
 
         el.ttsStatusText.textContent = `🔊 Gemini 整段朗读中 · 第 ${idx + 1}/${flatSentences.length} 句（省80%额度）`;
       } else {
-        el.ttsStatusText.textContent = `🔊 Gemini 正在朗读第 ${idx + 1}/${flatSentences.length} 句（双击任意句跳转）`;
+        el.ttsStatusText.textContent = `🔊 Gemini 正在朗读第 ${idx + 1}/${flatSentences.length} 句（点句首标号单句读）`;
         articleAudio.onended = handleSentenceFinished;
       }
 
+      el.btnPlayPause?.classList.remove("is-synthesizing");
       await articleAudio.play();
     } catch (err) {
+      el.btnPlayPause?.classList.remove("is-synthesizing");
       if (myToken !== playbackSessionToken) return;
       articleAudio.ontimeupdate = null;
       const isQuotaErr = err.status === 429 || /quota|rate|limit|exhausted/i.test(err.message || "");
@@ -2613,11 +2892,12 @@
     }
   }
 
-  async function speakSnippet(text, isTutorReply = false) {
+  async function speakSnippet(text, isTutorReply = false, triggerBtn = null) {
     unlockAudioElements();
     const engineMode = el.selectTtsEngine ? el.selectTtsEngine.value : "auto";
     const useLocal = shouldUseBrowserTts();
     if (!useLocal && !requireApiKeyOrOpenSettings()) return;
+    triggerBtn?.classList.add("is-synthesizing");
     try {
       articleAudio.pause();
       if (window.speechSynthesis) window.speechSynthesis.cancel();
@@ -2632,6 +2912,7 @@
         el.ttsStatusText.textContent = isTutorReply
           ? "🎓 外教本地语音解答中…"
           : `🔊 免Key朗读 (${getLanguageMeta(snippetLang).shortLabel})…`;
+        triggerBtn?.classList.remove("is-synthesizing");
         await speakViaLocalEngine(
           tutorAudio,
           text,
@@ -2648,6 +2929,7 @@
 
       el.ttsStatusText.textContent = isTutorReply ? "🎓 外教正在语音解答…" : "🔊 Gemini 正在朗读所选词句…";
       const url = await window.GeminiService.synthesizeSpeech(text, null, { isTutorReply });
+      triggerBtn?.classList.remove("is-synthesizing");
       tutorAudio.src = url;
       tutorAudio.playbackRate = 1.0;
       tutorAudio.onended = () => {
@@ -2657,6 +2939,7 @@
       };
       await tutorAudio.play();
     } catch (err) {
+      triggerBtn?.classList.remove("is-synthesizing");
       showToast("Gemini 语音失败: " + err.message, 5000);
       if (engineMode === "auto") {
         const articleLang = currentArticle?.lang || "en-GB";
@@ -2678,6 +2961,10 @@
   document.addEventListener("mouseup", (e) => {
     if (e.target.closest("#selectionToolbar")) return;
     setTimeout(() => {
+      if (Date.now() - lastDblClickLookupTs < 280) {
+        el.selectionToolbar.classList.add("hidden");
+        return;
+      }
       const sel = window.getSelection();
       const text = sel ? sel.toString().trim() : "";
       if (!text || text.length < 2 || text.length > 350 || !sel.rangeCount) {
@@ -2708,12 +2995,13 @@
       el.selectedPhraseRow.classList.remove("hidden");
 
       const rect = range.getBoundingClientRect();
-      const toolbarWidth = Math.min(540, window.innerWidth - 24);
-      const left = Math.max(12, Math.min(window.innerWidth - toolbarWidth - 12, rect.left + rect.width / 2 - toolbarWidth / 2));
-      const top = Math.max(60, rect.top - 46);
-      el.selectionToolbar.style.left = `${left}px`;
-      el.selectionToolbar.style.top = `${top}px`;
       el.selectionToolbar.classList.remove("hidden");
+      const tbWidth = el.selectionToolbar.offsetWidth || Math.min(460, window.innerWidth - 24);
+      const tbHeight = el.selectionToolbar.offsetHeight || 38;
+      const left = Math.max(12, Math.min(window.innerWidth - tbWidth - 12, rect.left + rect.width / 2 - tbWidth / 2));
+      const top = rect.top - tbHeight - 10 < 58 ? Math.min(window.innerHeight - tbHeight - 12, rect.bottom + 10) : rect.top - tbHeight - 10;
+      el.selectionToolbar.style.left = `${Math.round(left)}px`;
+      el.selectionToolbar.style.top = `${Math.round(top)}px`;
     }, 10);
   });
 
@@ -2793,19 +3081,14 @@
     updateAnchorSentenceUI(currentSentenceIdx, false, false);
   }
 
-  async function promptAndSaveSentenceNote(sentIdx) {
+  async function saveSentenceNoteValue(sentIdx, rawText) {
     if (!currentArticle || sentIdx < 0 || sentIdx >= flatSentences.length) return;
     if (!currentArticle.annotations || typeof currentArticle.annotations !== "object") {
       currentArticle.annotations = {};
     }
     const key = String(sentIdx);
     const cur = currentArticle.annotations[key] || {};
-    const input = window.prompt(
-      `📝 为第 #${sentIdx + 1} 句添加或修改个人精读批注（留空确定可清除批注）：`,
-      cur.note || ""
-    );
-    if (input === null) return;
-    const trimmed = input.trim();
+    const trimmed = String(rawText || "").trim();
     if (!trimmed) {
       delete cur.note;
     } else {
@@ -2825,6 +3108,66 @@
     showToast(trimmed ? "📝 已保存句子批注" : "已清除句子批注");
   }
 
+  function openInlineSentenceNoteEditor(sentIdx) {
+    if (!currentArticle || !el.articleContainer || sentIdx < 0 || sentIdx >= flatSentences.length) return;
+    el.articleContainer.querySelectorAll(".ed-inline-note-editor").forEach((n) => n.remove());
+
+    const sentSpan = el.articleContainer.querySelector(`.ed-sentence[data-sent-idx="${sentIdx}"]`);
+    const paraEl = sentSpan?.closest(".ed-paragraph");
+    if (!paraEl) return;
+
+    const existing = currentArticle.annotations?.[String(sentIdx)]?.note || "";
+    const editor = document.createElement("div");
+    editor.className = "ed-inline-note-editor";
+    editor.setAttribute("data-editing-sent", String(sentIdx));
+    editor.innerHTML = `
+      <div class="ed-inline-note-head">
+        <span>📝 第 #${sentIdx + 1} 句精读批注</span>
+        <span class="muted-small">Enter 保存 · Shift+Enter 换行 · Esc 取消</span>
+      </div>
+      <textarea class="ed-inline-note-input" rows="2" placeholder="记录句法体会、词义辨析或个人批注（留空保存即可清除）…"></textarea>
+      <div class="ed-inline-note-actions">
+        <button type="button" class="btn btn-outline btn-sm" data-cancel-inline-note>取消</button>
+        <button type="button" class="btn btn-primary btn-sm" data-save-inline-note>保存批注</button>
+      </div>
+    `;
+
+    const existingNoteCard = paraEl.querySelector(`.ed-user-note[data-note-sent="${sentIdx}"]`);
+    if (existingNoteCard) {
+      existingNoteCard.insertAdjacentElement("afterend", editor);
+    } else {
+      const enBlock = paraEl.querySelector(".ed-en-block");
+      if (enBlock) enBlock.insertAdjacentElement("afterend", editor);
+      else paraEl.appendChild(editor);
+    }
+
+    window.getSelection()?.removeAllRanges();
+    clearSelectedPhrase();
+
+    const textarea = editor.querySelector(".ed-inline-note-input");
+    if (textarea) {
+      textarea.value = existing;
+      textarea.focus();
+      textarea.setSelectionRange(existing.length, existing.length);
+      textarea.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          saveSentenceNoteValue(sentIdx, textarea.value);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          editor.remove();
+        }
+      });
+    }
+    editor.querySelector("[data-save-inline-note]")?.addEventListener("click", () => {
+      saveSentenceNoteValue(sentIdx, textarea ? textarea.value : "");
+    });
+    editor.querySelector("[data-cancel-inline-note]")?.addEventListener("click", () => {
+      editor.remove();
+    });
+  }
+
   el.selectionToolbar.querySelectorAll("[data-sel-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const action = btn.getAttribute("data-sel-action");
@@ -2836,7 +3179,7 @@
         return;
       }
       if (action === "note") {
-        promptAndSaveSentenceNote(currentSentenceIdx);
+        openInlineSentenceNoteEditor(currentSentenceIdx);
         return;
       }
       if (!phrase) return;
@@ -2895,8 +3238,21 @@
       const div = document.createElement("div");
       if (msg.role === "user") {
         div.className = "msg-bubble msg-user";
+        let resolvedJumpIdx =
+          typeof msg.anchorSentenceIdx === "number" && msg.anchorSentenceIdx >= 0 ? msg.anchorSentenceIdx : -1;
+        if (resolvedJumpIdx < 0 && msg.anchorLabel) {
+          const m = /#(\d+)/.exec(String(msg.anchorLabel));
+          if (m) resolvedJumpIdx = Math.max(0, parseInt(m[1], 10) - 1);
+        }
+        const anchorHtml = msg.anchorLabel
+          ? resolvedJumpIdx >= 0
+            ? `<button type="button" class="msg-anchor-jump" data-jump-sent="${resolvedJumpIdx}" title="点击定位并高亮原文第 #${
+                resolvedJumpIdx + 1
+              } 句">📍 ${escapeHtml(msg.anchorLabel)} ↗</button>`
+            : `<div class="msg-user-meta">${escapeHtml(msg.anchorLabel)}</div>`
+          : "";
         div.innerHTML = `
-          ${msg.anchorLabel ? `<div class="msg-user-meta">${escapeHtml(msg.anchorLabel)}</div>` : ""}
+          ${anchorHtml}
           <div>${escapeHtml(msg.text)}</div>
         `;
       } else {
@@ -2922,10 +3278,17 @@
       el.chatMessages.appendChild(div);
     });
 
+    el.chatMessages.querySelectorAll("[data-jump-sent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetIdx = parseInt(btn.getAttribute("data-jump-sent"), 10);
+        if (!Number.isNaN(targetIdx)) jumpToSentenceAndFlash(targetIdx);
+      });
+    });
+
     el.chatMessages.querySelectorAll("[data-replay-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const msg = currentArticle.chatHistory[parseInt(btn.getAttribute("data-replay-idx"), 10)];
-        if (msg?.spokenReply) speakSnippet(msg.spokenReply, true);
+        if (msg?.spokenReply) speakSnippet(msg.spokenReply, true, btn);
       });
     });
 
@@ -2960,9 +3323,15 @@
 
     pauseForInterruption();
 
-    const anchorSentObj = flatSentences[currentSentenceIdx] || null;
+    if (activeTutorAbortCtrl) {
+      activeTutorAbortCtrl.abort();
+      activeTutorAbortCtrl = null;
+    }
+
+    const askedSentenceIdx = currentSentenceIdx;
+    const anchorSentObj = flatSentences[askedSentenceIdx] || null;
     const anchorLabel = anchorSentObj
-      ? `针对第 #${currentSentenceIdx + 1} 句${selectedPhrase ? ` · "${selectedPhrase.slice(0, 24)}"` : ""}`
+      ? `针对第 #${askedSentenceIdx + 1} 句${selectedPhrase ? ` · "${selectedPhrase.slice(0, 24)}"` : ""}`
       : "";
 
     // Optimistic placeholder message
@@ -2974,9 +3343,16 @@
     const emptyHint = el.chatMessages.querySelector(".chat-empty");
     if (emptyHint) emptyHint.remove();
     el.chatMessages.appendChild(loadingBubble);
+    tutorStreamAutoFollow = true;
     el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
 
-    el.btnSendQuestion.disabled = true;
+    const abortCtrl = new AbortController();
+    activeTutorAbortCtrl = abortCtrl;
+    let latestStreamedMarkdown = "";
+    el.btnSendQuestion.disabled = false;
+    el.btnSendQuestion.classList.add("is-stopping");
+    el.btnSendQuestion.textContent = "⏹ 停止";
+    el.btnSendQuestion.title = "点击随时停止本次外教生成";
 
     try {
       const result = await window.GeminiService.askTutor({
@@ -2988,11 +3364,15 @@
         audioWavBase64,
         mode,
         recentHistory: currentArticle.chatHistory,
+        signal: abortCtrl.signal,
         onStreamDelta: (partialMarkdown) => {
+          latestStreamedMarkdown = partialMarkdown;
           loadingBubble.innerHTML = `<div class="msg-markdown">${renderSimpleMarkdown(
             partialMarkdown
           )}<span class="stream-cursor"></span></div>`;
-          el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+          if (tutorStreamAutoFollow) {
+            el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+          }
         },
       });
 
@@ -3004,6 +3384,7 @@
         role: "user",
         text: displayUserQ,
         anchorLabel,
+        anchorSentenceIdx: askedSentenceIdx,
       });
 
       currentArticle.chatHistory.push({
@@ -3015,7 +3396,12 @@
       });
 
       await saveArticleToDisk(currentArticle);
+      const keepBottom = tutorStreamAutoFollow;
+      const savedScrollTop = el.chatMessages.scrollTop;
       renderChatHistory();
+      if (!keepBottom) {
+        el.chatMessages.scrollTop = savedScrollTop;
+      }
 
       const settings = window.GeminiService.getSettings();
       const shouldAutoSpeak =
@@ -3024,10 +3410,42 @@
         speakSnippet(result.spoken_reply, true);
       }
     } catch (err) {
-      loadingBubble.remove();
-      showToast(err.message);
+      if (err && err.name === "AbortError") {
+        if (latestStreamedMarkdown.trim()) {
+          const stoppedMd = `${latestStreamedMarkdown.trim()}\n\n*（已手动停止继续生成）*`;
+          currentArticle.chatHistory.push({
+            role: "user",
+            text: questionText || "（语音提问）",
+            anchorLabel,
+            anchorSentenceIdx: askedSentenceIdx,
+          });
+          currentArticle.chatHistory.push({
+            role: "assistant",
+            text: stoppedMd,
+            markdown: stoppedMd,
+            spokenReply: "",
+            keyTakeaway: null,
+          });
+          await saveArticleToDisk(currentArticle);
+          const savedTop = el.chatMessages.scrollTop;
+          renderChatHistory();
+          if (!tutorStreamAutoFollow) el.chatMessages.scrollTop = savedTop;
+        } else {
+          loadingBubble.remove();
+        }
+        showToast("⏹ 已停止外教生成", 2200);
+      } else {
+        loadingBubble.remove();
+        showToast(err.message);
+      }
     } finally {
-      el.btnSendQuestion.disabled = false;
+      if (activeTutorAbortCtrl === abortCtrl) {
+        activeTutorAbortCtrl = null;
+        el.btnSendQuestion.disabled = false;
+        el.btnSendQuestion.classList.remove("is-stopping");
+        el.btnSendQuestion.textContent = "发送";
+        el.btnSendQuestion.title = "发送提问 (Enter)";
+      }
     }
   }
 
@@ -5487,14 +5905,43 @@
       });
     });
 
-    // Text Question Form
+    // Text Question Form & Stop Generation Trigger (P0-3)
+    el.btnSendQuestion.addEventListener("click", (e) => {
+      if (activeTutorAbortCtrl) {
+        e.preventDefault();
+        e.stopPropagation();
+        activeTutorAbortCtrl.abort();
+      }
+    });
+
     el.questionForm.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (activeTutorAbortCtrl) {
+        activeTutorAbortCtrl.abort();
+        return;
+      }
       const q = el.questionInput.value.trim();
       if (!q) return;
       el.questionInput.value = "";
       el.questionInput.style.height = "30px";
       submitTutorQuestion({ questionText: q });
+    });
+
+    el.chatMessages?.addEventListener(
+      "scroll",
+      () => {
+        const dist = el.chatMessages.scrollHeight - el.chatMessages.scrollTop - el.chatMessages.clientHeight;
+        tutorStreamAutoFollow = dist <= 56;
+      },
+      { passive: true }
+    );
+
+    el.readerPane?.addEventListener("scroll", updateReaderScrollProgress, { passive: true });
+    el.btnFollowSpeaking?.addEventListener("click", () => {
+      userDetachedScroll = false;
+      el.btnFollowSpeaking.classList.add("hidden");
+      const activeSpan = el.articleContainer?.querySelector(`.ed-sentence[data-sent-idx="${currentSentenceIdx}"]`);
+      if (activeSpan) scrollSentenceComfortably(activeSpan, true);
     });
 
     el.questionInput.addEventListener("input", () => {
@@ -5523,8 +5970,44 @@
       playSentenceAt(currentSentenceIdx, true);
     });
 
-    // Global Keyboard Shortcuts & Hold-Alt Translation Peek
+    // Global Keyboard Shortcuts, Layered Escape Dismissal & Hold-Alt Translation Peek
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const inlineEditor = el.articleContainer?.querySelector(".ed-inline-note-editor");
+        if (inlineEditor) {
+          e.preventDefault();
+          inlineEditor.remove();
+          return;
+        }
+        if (el.quickWordPopover && !el.quickWordPopover.classList.contains("hidden")) {
+          e.preventDefault();
+          hideQuickWordPopover();
+          return;
+        }
+        if (el.vocabHitPopover && !el.vocabHitPopover.classList.contains("hidden")) {
+          e.preventDefault();
+          hideVocabHitPopover();
+          return;
+        }
+        if (el.selectionToolbar && !el.selectionToolbar.classList.contains("hidden")) {
+          e.preventDefault();
+          clearSelectedPhrase();
+          return;
+        }
+        if (document.querySelector(".studio-popover:not(.hidden)")) {
+          e.preventDefault();
+          closeAllStudioPopovers();
+          return;
+        }
+        const openModals = Array.from(document.querySelectorAll(".modal-backdrop:not(.hidden)"));
+        if (openModals.length > 0) {
+          e.preventDefault();
+          const topModal = openModals[openModals.length - 1];
+          if (topModal.id) closeModal(topModal.id);
+          return;
+        }
+      }
+
       if (e.key === "Alt") {
         document.body.classList.add("alt-peeking");
       }
@@ -6015,9 +6498,110 @@
     window.addEventListener("beforeunload", sendLeave);
   }
 
+  // Draggable Resizable Pane Splitters with Persisted Widths (P1-5)
+  function initPaneResizers() {
+    const loadWidths = () => {
+      try {
+        return JSON.parse(localStorage.getItem(PANE_WIDTHS_KEY) || "{}");
+      } catch {
+        return {};
+      }
+    };
+    const applySavedWidths = (w) => {
+      if (!el.readerWorkspace) return;
+      if (w.pdfWidth) el.readerWorkspace.style.setProperty("--pdf-pane-width", `${w.pdfWidth}px`);
+      else el.readerWorkspace.style.removeProperty("--pdf-pane-width");
+      if (w.tutorWidth) el.readerWorkspace.style.setProperty("--tutor-pane-width", `${w.tutorWidth}px`);
+      else el.readerWorkspace.style.removeProperty("--tutor-pane-width");
+      if (w.tutorSplitWidth) el.readerWorkspace.style.setProperty("--tutor-pane-split-width", `${w.tutorSplitWidth}px`);
+      else el.readerWorkspace.style.removeProperty("--tutor-pane-split-width");
+    };
+    const saveWidths = (partial) => {
+      const merged = { ...loadWidths(), ...partial };
+      localStorage.setItem(PANE_WIDTHS_KEY, JSON.stringify(merged));
+      applySavedWidths(merged);
+    };
+
+    applySavedWidths(loadWidths());
+
+    if (el.pdfSplitResizer && el.pdfSplitPane) {
+      el.pdfSplitResizer.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        el.pdfSplitResizer.classList.add("dragging");
+        document.body.classList.add("is-resizing-panes");
+        const onMove = (moveEv) => {
+          const wsRect = el.readerWorkspace.getBoundingClientRect();
+          const tutorW = el.readerWorkspace.classList.contains("tutor-collapsed")
+            ? 0
+            : el.tutorPane?.getBoundingClientRect().width || 340;
+          const maxPdf = Math.max(290, wsRect.width - tutorW - 350);
+          const nextW = Math.round(Math.max(270, Math.min(maxPdf, moveEv.clientX - wsRect.left)));
+          el.readerWorkspace.style.setProperty("--pdf-pane-width", `${nextW}px`);
+        };
+        const onUp = () => {
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+          el.pdfSplitResizer.classList.remove("dragging");
+          document.body.classList.remove("is-resizing-panes");
+          const finalW = Math.round(el.pdfSplitPane.getBoundingClientRect().width);
+          if (finalW >= 260) saveWidths({ pdfWidth: finalW });
+          renderPdfSplitPage();
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+      el.pdfSplitResizer.addEventListener("dblclick", () => {
+        saveWidths({ pdfWidth: null });
+        renderPdfSplitPage();
+        showToast("已恢复原刊分屏默认宽度", 2000);
+      });
+    }
+
+    if (el.tutorPaneResizer && el.tutorPane) {
+      el.tutorPaneResizer.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        el.tutorPaneResizer.classList.add("dragging");
+        document.body.classList.add("is-resizing-panes");
+        const isSplit = () => el.readerWorkspace.classList.contains("pdf-split-open");
+        const propName = () => (isSplit() ? "--tutor-pane-split-width" : "--tutor-pane-width");
+        const onMove = (moveEv) => {
+          const wsRect = el.readerWorkspace.getBoundingClientRect();
+          const pdfW = isSplit() ? el.pdfSplitPane?.getBoundingClientRect().width || 320 : 0;
+          const maxTutor = Math.max(290, Math.min(640, wsRect.width - pdfW - 350));
+          const nextW = Math.round(Math.max(280, Math.min(maxTutor, wsRect.right - moveEv.clientX)));
+          el.readerWorkspace.style.setProperty(propName(), `${nextW}px`);
+        };
+        const onUp = () => {
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+          el.tutorPaneResizer.classList.remove("dragging");
+          document.body.classList.remove("is-resizing-panes");
+          const finalW = Math.round(el.tutorPane.getBoundingClientRect().width);
+          if (finalW >= 270) {
+            if (isSplit()) saveWidths({ tutorSplitWidth: finalW });
+            else saveWidths({ tutorWidth: finalW });
+          }
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+      el.tutorPaneResizer.addEventListener("dblclick", () => {
+        if (el.readerWorkspace.classList.contains("pdf-split-open")) {
+          saveWidths({ tutorSplitWidth: null });
+        } else {
+          saveWidths({ tutorWidth: null });
+        }
+        showToast("已恢复外教面板默认宽度", 2000);
+      });
+    }
+
+    window.addEventListener("pagehide", () => commitPendingArticleDeletion(true));
+  }
+
   // Bootstrap Application
   async function init() {
     initClientPresenceHeartbeat();
+    initPaneResizers();
     applyTypographySettings();
     syncAudioSpeedBadge();
 
