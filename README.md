@@ -1,53 +1,91 @@
-# AI Reading Companion (`ai-reading-companion`)
+<p align="center">
+  <img src="assets/ai-reader-icon.png" width="112" alt="AI Reading Companion Icon" />
+</p>
 
-A zero-dependency, locally hosted **multilingual AI reading companion, categorized bookshelf manager, read-along & shadowing TTS studio, active-recall practice suite, and interactive streaming grammar tutor**. Import magazines, books, academic papers, web articles, or e-books in **any language** (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, Arabic, and more) via **PDF, Web URL, EPUB, or pasted text** for layout reconstruction, bilingual sentence-by-sentence breakdown, karaoke read-along audio, pronunciation coaching, and live Q&A.
+<h1 align="center">AI Reading Companion</h1>
+
+<p align="center">
+  <strong>Zero-Dependency Multilingual AI Reading Studio, Categorized Bookshelf, Side-by-Side PDF Companion, Dictation Trainer &amp; Streaming Grammar Tutor</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%2012%2B-0f766e?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Dependencies-Zero%20(Built--in%20OS%20Runtime)-e3120b?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/AI%20Engine-Antigravity%20Ultra%20%7C%20Gemini%20API-1d4ed8?style=flat-square" alt="AI Engine" />
+  <img src="https://img.shields.io/badge/Formats-PDF%20%7C%20EPUB%20%7C%20Web%20URL%20%7C%20Text-b45309?style=flat-square" alt="Formats" />
+</p>
+
+A zero-dependency, locally hosted **multilingual AI reading companion** for magazines, books, academic papers, web articles, and e-books in **any language** (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, Arabic, and more). Reconstruct multi-column layouts into verbatim sentence-by-sentence bilingual study guides with side-by-side original PDF chart inspection, instant contextual word cards, karaoke read-along audio, blind-listening dictation, pronunciation coaching, and live streaming Q&A.
+
+---
+
+## Interface Preview
+
+### 1. Side-by-Side Original PDF Split-Screen, Lemma Highlighting & Instant Word Card
+> Inspect original PDF charts and figures alongside interactive bilingual sentences, `Alt + Click` any word for an instant contextual lemma card, and chat with the streaming AI grammar tutor.
+
+![Side-by-Side PDF Split-Screen & Instant Word Card](assets/screenshots/split-pdf-reader.png)
+
+### 2. Multilingual Categorized Bookshelf, AI Difficulty Ratings & Radio Playlist Queue
+> Organize articles across languages with `1-5 star` AI difficulty badges, automatic reading progress bars, full-text search, and a multi-article continuous listening queue.
+
+![Multilingual Categorized Bookshelf](assets/screenshots/bookshelf-overview.png)
+
+### 3. Warm Sepia Typography Studio, Blur-to-Peek Translation Mask & Blind Dictation Diff
+> Practice active listening with word-level dictation diffing, mask translations behind hover-to-reveal frosted glass to prevent translation crutching, and customize fonts, themes, and keyboard shortcuts.
+
+![Warm Sepia Theme, Typography Studio & Blind Dictation Diff](assets/screenshots/sepia-dictation-studio.png)
+
+### 4. 4-Channel Multi-Format Importer (PDF, Web URL, EPUB Spine Chapters & Raw Text)
+> Drag and drop PDFs or `.epub` e-books directly onto the window, or fetch public web URLs with built-in boilerplate removal and SSRF protection.
+
+![4-Channel Multi-Format Importer](assets/screenshots/multi-format-importer.png)
 
 ---
 
 ## Key Features
 
-1. **Multilingual Auto-Detection & Adaptive Grammar Tutoring**
-   - Automatically detects each document's BCP-47 language code (`en-GB`, `en-US`, `ja-JP`, `fr-FR`, `de-DE`, `es-ES`, `ko-KR`, `zh-CN`, `it-IT`, `pt-BR`, `ru-RU`, `ar-SA`, etc.) during PDF/text parsing, or via script/diacritic heuristics for legacy records.
-   - Preserves every sentence **verbatim** in its original language, paired with accurate Chinese study translations, concise summaries, topic tags, and contextual vocabulary cards (IPA, kana/furigana, romanization, or pinyin as appropriate).
-   - Adapts tutor explanations automatically by language:
-     - **English & European languages**: core S-V-O structure, clauses, inversions, conjugations/agreements, idioms, and stylistic nuances.
-     - **Japanese (`ja`)**: kanji readings (kana/furigana), particles, verb/adjective conjugations, and politeness/keigo registers.
-     - **Korean (`ko`)**: Hangul breakdown, particles, verb endings, and honorific levels.
-     - **Chinese (`zh`)**: argumentation structure, rhetoric, allusions, and precise written phrasing.
-   - Includes a CJK-aware word/character length counter and multilingual serif/CJK font fallbacks.
+1. **Instant Contextual Word Cards, Inflection Stemming & 4-Tier SRS Fading**
+   - **Zero-Friction Inline Word Card**: `Alt + Click` any word (or select a phrase and click **Quick Word Card**) to open a compact floating dictionary card right above the text with phonetics, part of speech, base **lemma** (`workflows -> workflow`), exact contextual meaning, nuance note, pronunciation, 1-click save, and local persistent caching.
+   - **Morphology / Inflection Matching & Mastery Fading**: Saved vocabulary automatically matches plural and conjugated surface forms across articles, dynamically fading highlight intensity across **4 SRS mastery tiers** (`Tier 1` bright amber -> `Tier 4` mastered transparent underline) while displaying a live **Vocabulary Coverage %** badge on every article.
 
-2. **Dedicated Full-Page Categorized Bookshelf, Progress Memory & Search**
-   - Switch between **Bookshelf** and the spacious 2-column **Reader & Tutor Workspace** from the top bar.
-   - Automatically remembers your **last read/listened sentence and completion percentage** per article, renders a visual progress bar on Bookshelf cards, and scrolls directly back to your last sentence when resuming.
-   - Filter by **language**, **AI difficulty rating (`1-5 stars`)**, **category/section**, **source issue/book**, and **study status** (`unread`, `in progress`, `done`, `with notes`).
-   - Sort by page/chapter order, difficulty (`1 -> 5` or `5 -> 1`), recent imports, or shortest/longest length, and toggle between **grouped-by-section** and **flat grid** views.
-   - Search instantaneously across titles, subtitles, summaries, original sentences, translations, vocabulary notes, and topic tags. Edit each article's category, language, difficulty rating, and tags at any time (or re-run AI difficulty evaluation in one click).
+2. **Side-by-Side Original PDF Split-Screen Companion & 4-Channel Importer**
+   - **Docked Split-Screen PDF Drawer**: Dock the original PDF page beside your bilingual prose (or expand it to a full-size modal) with page navigation and zoom controls so charts, maps, and tables stay in view while you listen and ask questions.
+   - **PDF Visual Reconstruction**: Drag and drop any PDF onto the window; pages are archived locally in `pdfs/`, batch-parsed in reading order, rated `1-5 stars` for difficulty, deduplicated, and streamed live into the Bookshelf in the background.
+   - **Web URL & EPUB Chapter Importers**: Strip ads/navigation from public web articles (`POST /api/fetch-url`) or unpack `.epub` spine chapters (`POST /api/parse-epub`) for selective batch parsing.
 
-3. **Dual AI Engines with Real-Time Streaming (Antigravity Ultra / Gemini API Key)**
-   - **Antigravity Local Engine (Recommended, No API Key)**: Automatically uses the local `ConversationService` when started inside Antigravity, **or** the official standalone **Antigravity CLI (`agy`)** headless streaming backend (`--input-format stream-json --output-format stream-json`) when launched via the **`AI Reader`** shortcut/app outside Antigravity. Streams live `text_delta` tokens for **real-time typewriter Tutor Q&A responses**. Supports **Gemini Helium (`Low` / `Medium` / `High` / `XHigh`)**, **Gemini Hydrogen**, **Gemini Neon**, **Gemini Carbon**, and `Flash` / `Pro` tiers.
-   - **Google Gemini API Key Mode**: Direct BYO-key option routed through a same-origin `/api/gemini-proxy` with automatic model discovery (`gemini-2.5-*`, `gemini-4-*`, `gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`).
+3. **Anti-Crutch Blur-to-Peek Mask, Warm Sepia Typography Studio & Full Keyboard / Media Controls**
+   - **Blur-to-Peek Translation Mask**: Blur Chinese translations behind frosted glass so your brain processes the original language first; hover any paragraph, click it, or hold `Alt` to peek instantaneously.
+   - **Typography & Zen Focus Studio (`Aa`)**: Switch between **Light Paper**, **Warm Sepia**, and **Dark** themes, tune font size (`15px-26px`), line spacing, serif vs sans-serif typefaces, and standard/wide column widths, or collapse the Tutor sidebar for distraction-free reading.
+   - **Hardware Media Keys & Bluetooth Headphones**: Integrated with `navigator.mediaSession` plus single-key reader shortcuts.
 
-4. **4-Channel Multi-Format Importer (PDF + Web URL + EPUB + Raw Text) & Original PDF Layout Viewer**
-   - **PDF Visual Reconstruction**: Drag and drop any PDF directly onto the Bookshelf window (or click **Import**). Uploaded PDFs are archived locally in `pdfs/`, batch-parsed across all pages, rated on a **1-5 star AI difficulty scale**, deduplicated by title, and streamed live into the Bookshelf with background progress and cancellation.
-   - **Original PDF Page & Chart Viewer**: For any PDF-sourced article, click **Original PDF Page** in the Reader bar to inspect the exact magazine/paper page, charts, tables, and illustrations via offline PDF.js with page navigation and zoom controls.
-   - **Web URL One-Click Importer**: Paste any public article URL (`POST /api/fetch-url`, SSRF-guarded) to strip ads/navigation boilerplate and auto-parse clean prose into bilingual sentences on your Bookshelf.
-   - **EPUB E-Book Chapter Importer**: Drop or select any `.epub` e-book (`POST /api/parse-epub`) to inspect its spine chapters and batch-import selected chapters directly into your categorized Bookshelf.
-   - **Raw Text Importer**: Paste prose in any language for instant language detection, sentence splitting, translation, and vocabulary extraction.
+4. **Blind-Listening Dictation Trainer, Auto-Pause Shadowing Gaps & Commute Radio Playlist**
+   - **Sentence Dictation Studio**: Mask the active sentence (full blind dictation or core-word Cloze blanks), type what you hear, and get instant **LCS word-level diff feedback** (accuracy %, green exact hits, red missed/misspelled words, and weak-form linking hints).
+   - **Hands-Free Shadowing Silence Gaps**: Insert automatic post-sentence silence (`1.0x` or `1.3x` sentence duration, or fixed `3s`) with a live countdown so you can repeat every sentence aloud hands-free.
+   - **Multi-Article Radio Queue**: Queue multiple articles on the Bookshelf (or play the entire filtered list) for continuous cross-article listening, paired with **per-language neural voice selection**, **word-by-word karaoke highlighting**, and optional paragraph-batched **Gemini 3.8 Native TTS**.
 
-5. **Per-Language Voice Picker, Word-by-Word Karaoke Highlighting & Gemini 3.8 TTS**
-   - Defaults to **zero-key browser TTS** (`window.speechSynthesis`) with an interactive **per-language voice selector** (remembered per language in `localStorage`) and **live word-by-word karaoke highlighting** (`onboundary`) synchronized with speech, plus native OS fallback via `/api/local-tts` (Windows `System.Speech` or macOS `say` + `afconvert`).
-   - Optional **Gemini Native TTS** batches full paragraphs in a single request (~80% fewer API calls), caches `.wav` files locally under `data/audio/`, and gracefully falls back to local TTS during `429` cooldown windows.
-   - Supports variable playback speeds (`0.8x-1.3x`), bilingual toggle, and single-sentence shadowing loops.
+5. **Multilingual Adaptive Grammar Tutor, AI Pronunciation Coaching & Post-Reading Output Loop**
+   - **Dual AI Engines with Live Streaming**: Run key-free on **Antigravity Ultra** (via local `ConversationService` or standalone **Antigravity CLI `agy`** NDJSON streaming for real-time typewriter replies across **Gemini Helium / Hydrogen / Neon / Carbon**), or connect your own **Google Gemini API Key**.
+   - **Language-Adaptive Explanations & Voice Interruption (`Alt + V`)**: Tailors grammatical breakdowns automatically for English/European languages, Japanese (`ja`), Korean (`ko`), and Chinese (`zh`), with 1-click microphone barge-in questions.
+   - **AI Shadowing Studio, Post-Reading Quiz/Writing & SRS Flashcards**: Record `16 kHz` shadowing audio for 1-5 star prosody/word coaching, take 3-question comprehension quizzes, get AI native editorial polish on target-vocabulary sentence writing, review **SRS Cloze flashcards**, add **3-color highlights & inline notes**, and export **Anki (`.tsv`)** or single-article **Bilingual Study Digests (`.md`)**.
 
-6. **AI Shadowing & Pronunciation Studio + Streaming Voice/Text Tutor (`Alt + V`)**
-   - **Shadowing & Pronunciation Evaluation**: Record yourself reading the anchored sentence (`16 kHz` mono WAV), compare **Original Audio** vs **My Recording** side by side, and run **AI Pronunciation Coaching** for a 1-5 star score, accuracy percentage, heard transcript, prosody/linking advice, and word-level tips.
-   - **Click-to-Ask & Streaming Q&A**: Click any sentence or quick analysis chip for live typewriter Markdown grammar/context breakdowns; press **`Alt + V`** to interrupt reading with a spoken microphone question and resume seamlessly.
+---
 
-7. **LingQ-Style In-Text Vocabulary Popover, SRS Cloze Flashcards, Active Output Practice & Digest Export**
-   - **In-Text Saved Vocabulary Highlighting**: Words and phrases saved in your Vocabulary Notebook are automatically highlighted across all articles with an instant hover/click popover showing contextual meaning, source sentence, and 1-click pronunciation.
-   - **Built-In Spaced Repetition (SRS) Cloze Flashcards**: Switch your Vocabulary Notebook into **Daily SRS Flashcard Review** for fill-in-the-blank Cloze recall scheduled automatically across mastery intervals (`Again` / `Hard +12h` / `Good +1d..60d`).
-   - **Post-Reading Active Output Loop**: Open **Post-Reading Practice** on any article for a **3-question AI Reading Comprehension Quiz** (instant grading & explanations) and **Target-Vocabulary Sentence Writing** graded 1-5 stars with grammatical corrections and native editorial polish.
-   - **Multi-Color Highlights, Personal Notes & Study Digest Export**: Highlight sentences in **Yellow / Green / Red**, attach personal reading notes inline, export your global vocabulary to **Anki (`.tsv`)** or **Markdown (`.md`)**, or export a **complete single-article Bilingual Study Digest (`.md`)** combining metadata, summary, bilingual sentences, personal annotations, vocabulary table, and Tutor Q&A transcript.
+## Reader Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Space` | Play / Pause continuous article reading |
+| `Left` / `Right` | Jump to previous / next sentence |
+| `R` | Replay current anchored sentence once |
+| `B` | Toggle bilingual Chinese translations |
+| `M` | Toggle Blur-to-Peek frosted translation mask (hold `Alt` to peek all) |
+| `D` | Open / close Blind-Listening & Dictation Trainer |
+| `S` | Open / close AI Shadowing & Pronunciation Studio |
+| `F` | Toggle Zen Focus Mode (collapse / expand right Tutor pane) |
+| `1` / `2` / `3` | Apply Yellow / Green / Red highlight to anchored sentence |
+| `Alt + Click Word` | Open instant contextual Quick Word Card |
+| `Alt + V` | Pause reading & start microphone Voice Interruption Q&A |
 
 ---
 
@@ -101,11 +139,6 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
    ```
    *(Requirement: macOS 12+ with `python3` from Xcode Command Line Tools — run `xcode-select --install` if `python3` is not yet installed.)*
 
-### Optional Tips (Both Platforms)
-
-- Drag and drop any legally obtained PDF directly onto the Bookshelf window, or place files in `pdfs/` and click **Import PDF**.
-- To use **Google Gemini API Key** mode instead of Antigravity, open **Settings** in the top-right corner, switch to **Google Gemini API Key**, and enter your key.
-
 ---
 
 ## Project Structure
@@ -114,11 +147,12 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 ai-reading-companion/
 ├── AI Reader.lnk           # [gitignored, Windows] Generated custom-icon shortcut
 ├── AI Reader.app/          # [gitignored, macOS] Generated native macOS app bundle
-├── server.ps1              # Windows zero-dependency HTTP server, WinRT PDF renderer, URL/EPUB parsers, streaming Antigravity/Gemini proxy, SAPI TTS & auto-shutdown
-├── server_mac.py           # macOS/POSIX zero-dependency Python 3 server, PDFKit renderer, URL/EPUB parsers, streaming Antigravity/Gemini proxy, say/afconvert TTS & auto-shutdown
+├── server.ps1              # Windows zero-dependency HTTP server, WinRT PDF renderer, URL/EPUB parsers, word-card & streaming AI proxy, SAPI TTS & auto-shutdown
+├── server_mac.py           # macOS/POSIX zero-dependency Python 3 server, PDFKit renderer, URL/EPUB parsers, word-card & streaming AI proxy, say/afconvert TTS & auto-shutdown
 ├── assets/
 │   ├── ai-reader.ico       # Multi-resolution Windows app icon
-│   └── ai-reader-icon.png  # Rounded transparent app icon artwork (source for Windows .ico & macOS .icns)
+│   ├── ai-reader-icon.png  # Rounded transparent app icon artwork (source for Windows .ico, macOS .icns & README header)
+│   └── screenshots/        # Product UI screenshots (Bookshelf, Split-Screen PDF Reader, Sepia Dictation Studio, Multi-Format Importer)
 ├── scripts/
 │   ├── launch-hidden.vbs   # Windows zero-flash hidden PowerShell launcher
 │   ├── manage-reader.ps1   # Windows Antigravity CLI bootstrap & background server lifecycle manager
@@ -128,10 +162,10 @@ ai-reading-companion/
 │       ├── manage-reader.sh# macOS Antigravity CLI bootstrap & background server lifecycle manager
 │       └── create-app.sh   # Generates the local macOS AI Reader.app bundle with Retina .icns icon
 ├── public/
-│   ├── index.html          # Full-page bookshelf + 2-column reader/tutor + PDF viewer, URL/EPUB importer, SRS & practice modals
-│   ├── styles.css          # Light paper / dark themes, karaoke & vocab highlights, SRS flashcards, quiz & annotation styles
-│   ├── app.js              # Progress memory, LingQ-style vocab popover, karaoke TTS, shadowing, URL/EPUB import, quiz/writing, SRS & digest export
-│   ├── gemini.js           # Streaming Antigravity & Gemini API clients, pronunciation/quiz/writing evaluators & WAV caching
+│   ├── index.html          # Bookshelf + 3-pane split PDF/reader/tutor + quick word card, typography, dictation, SRS & practice UIs
+│   ├── styles.css          # Paper / Warm Sepia / Dark themes, blur-to-peek mask, 4-tier SRS highlights, dictation diff & responsive layout
+│   ├── app.js              # Lemma stemming, quick word card, docked split PDF, typography/shortcuts, dictation LCS diff, shadowing gap & playlist queue
+│   ├── gemini.js           # Streaming Antigravity & Gemini API clients, cached contextual word-card lookup, pronunciation/quiz/writing evaluators
 │   ├── pdf-helper.js       # Client-side PDF thumbnail rendering & page range slicing
 │   ├── audio-recorder.js   # Microphone capture & 16 kHz mono WAV encoding
 │   ├── sample-article.js   # Built-in copyright-free demo article
@@ -144,7 +178,7 @@ ai-reading-companion/
 
 ## Privacy & Copyright
 
-- This repository does **not** include any copyrighted publications, parsed article text, cached audio, or personal API keys.
+- This repository does **not** include any copyrighted publications, personal parsed article data, cached audio, or personal API keys. All showcase screenshots use synthetic, copyright-free demonstration content.
 - `.gitignore` excludes `pdfs/` and `data/` by default. Only import documents you have lawfully obtained.
 - When using Gemini API Key mode, your key is stored solely in your browser's `localStorage` and relayed to official HTTPS Gemini endpoints via the local loopback proxy.
 

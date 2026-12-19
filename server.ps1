@@ -2,7 +2,9 @@
     [int]$Port = 8765,
     [switch]$OpenBrowser,
     [switch]$AutoShutdown,
-    [int]$IdleGraceSeconds = 6
+    [int]$IdleGraceSeconds = 6,
+    [string]$CustomDataDir = "",
+    [string]$CustomPdfsDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,8 +28,8 @@ $JsonSerializer.MaxJsonLength = 67108864
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PublicDir = Join-Path $RootDir "public"
-$PdfsDir = Join-Path $RootDir "pdfs"
-$DataDir = Join-Path $RootDir "data"
+$PdfsDir = if (-not [string]::IsNullOrWhiteSpace($CustomPdfsDir)) { [System.IO.Path]::GetFullPath($CustomPdfsDir) } else { Join-Path $RootDir "pdfs" }
+$DataDir = if (-not [string]::IsNullOrWhiteSpace($CustomDataDir)) { [System.IO.Path]::GetFullPath($CustomDataDir) } else { Join-Path $RootDir "data" }
 $ArticlesDir = Join-Path $DataDir "articles"
 $AudioDir = Join-Path $DataDir "audio"
 $TmpJobsDir = Join-Path $DataDir "tmp_jobs"
@@ -1321,6 +1323,42 @@ Output JSON Schema:
   "corrected_text": "string",
   "native_polish": "string",
   "feedback_markdown": "string"
+}
+"@
+                } elseif ($taskType -eq "lookup_word") {
+                    $targetWord = ([string](Get-DictValue $jobReq "word" "")).Trim()
+                    $contextSent = ([string](Get-DictValue $jobReq "sentence" "")).Trim()
+                    $artLang = ([string](Get-DictValue $jobReq "lang" "en-GB")).Trim()
+                    if ([string]::IsNullOrWhiteSpace($targetWord)) {
+                        Send-Json $Res '{"ok":false,"error":"Missing word for lookup_word"}' 400
+                        continue
+                    }
+                    $convTitle = "AI Reader Word Card · $targetWord"
+                    $promptText = @"
+$guardrail Do NOT call any tools at all.
+
+You are an instant multilingual contextual dictionary (source language: $artLang).
+Explain the target word or phrase strictly according to its exact role in the context sentence below:
+
+Target word/phrase: "$targetWord"
+Context sentence ($artLang): "$contextSent"
+
+Return concise, high-signal fields:
+1. "word": exact target word/phrase
+2. "lemma": dictionary base/lemma form (e.g. singular noun or infinitive verb, such as "vulnerability" for "vulnerabilities", "run" for "running")
+3. "phonetic": IPA, kana/furigana, romanization, or pinyin as appropriate for $artLang
+4. "pos": brief part of speech (e.g. "n.", "v.", "adj.", "adv.", "phrase")
+5. "meaning_zh": crisp Chinese meaning in THIS exact context (<= 36 chars)
+6. "nuance_zh": 1-sentence Chinese note on collocation, register, or literal vs figurative nuance (<= 65 chars)
+
+Output JSON Schema:
+{
+  "word": "string",
+  "lemma": "string",
+  "phonetic": "string",
+  "pos": "string",
+  "meaning_zh": "string",
+  "nuance_zh": "string"
 }
 "@
                 } else {

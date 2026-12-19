@@ -1134,6 +1134,108 @@ Evaluate grammar, collocation accuracy, register, and target-word usage:
     return JSON.parse(extractTextFromResponse(data));
   }
 
+  // Fast inline contextual word card lookup with local persistent cache (P0 #1)
+  const WORD_CARD_CACHE_KEY = "ai_reader_word_card_cache_v1";
+
+  function readWordCardCache() {
+    try {
+      return JSON.parse(localStorage.getItem(WORD_CARD_CACHE_KEY) || "{}") || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeWordCardCache(cacheKey, entry) {
+    try {
+      const map = readWordCardCache();
+      map[cacheKey] = { ...entry, cachedAt: Date.now() };
+      const keys = Object.keys(map);
+      if (keys.length > 300) {
+        keys
+          .sort((a, b) => (map[a]?.cachedAt || 0) - (map[b]?.cachedAt || 0))
+          .slice(0, keys.length - 300)
+          .forEach((k) => delete map[k]);
+      }
+      localStorage.setItem(WORD_CARD_CACHE_KEY, JSON.stringify(map));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  async function lookupWordCard({ word, sentence = "", lang = "en-GB" }) {
+    const cleanWord = String(word || "").trim();
+    if (!cleanWord) throw new Error("未选择要查询的词汇");
+    const cacheKey = `${String(lang || "en-GB").toLowerCase()}::${cleanWord.toLowerCase()}::${String(
+      sentence || ""
+    )
+      .trim()
+      .slice(0, 48)
+      .toLowerCase()}`;
+    const cached = readWordCardCache()[cacheKey];
+    if (cached && cached.meaning_zh) {
+      return cached;
+    }
+
+    let result;
+    if (isUsingAntigravity()) {
+      const s = getSettings();
+      result = await runAntigravityJob(
+        {
+          taskType: "lookup_word",
+          model: s.antigravityModel || "flash",
+          word: cleanWord,
+          sentence,
+          lang,
+        },
+        { pollIntervalMs: 320 }
+      );
+    } else {
+      const s = ensureApiKey();
+      const prompt = `You are an instant multilingual contextual dictionary (source language: ${lang}).
+Explain the target word or phrase strictly according to its exact role in the context sentence below:
+
+Target word/phrase: "${cleanWord}"
+Context sentence (${lang}): "${sentence}"
+
+Return concise fields:
+1. "word": exact target word/phrase
+2. "lemma": dictionary base/lemma form (e.g. "vulnerability" for "vulnerabilities", "run" for "running")
+3. "phonetic": IPA, kana/furigana, romanization, or pinyin
+4. "pos": brief part of speech (e.g. "n.", "v.", "adj.", "phrase")
+5. "meaning_zh": crisp Chinese meaning in THIS exact context (<= 36 chars)
+6. "nuance_zh": 1-sentence Chinese note on collocation, register, or literal vs figurative nuance (<= 65 chars)`;
+
+      const wordSchema = {
+        type: "OBJECT",
+        properties: {
+          word: { type: "STRING" },
+          lemma: { type: "STRING" },
+          phonetic: { type: "STRING" },
+          pos: { type: "STRING" },
+          meaning_zh: { type: "STRING" },
+          nuance_zh: { type: "STRING" },
+        },
+        required: ["word", "lemma", "phonetic", "pos", "meaning_zh", "nuance_zh"],
+      };
+
+      const data = await callGenerateContent(s.qaModel, {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: wordSchema,
+          temperature: 0.15,
+          maxOutputTokens: 512,
+        },
+      });
+      result = JSON.parse(extractTextFromResponse(data));
+    }
+
+    if (result && result.meaning_zh) {
+      writeWordCardCache(cacheKey, result);
+    }
+    return result;
+  }
+
   return {
     getSettings,
     saveSettings,
@@ -1152,5 +1254,6 @@ Evaluate grammar, collocation accuracy, register, and target-word usage:
     evaluatePronunciation,
     generateArticleQuiz,
     gradeSentenceWriting,
+    lookupWordCard,
   };
 })();

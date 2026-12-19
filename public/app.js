@@ -74,14 +74,27 @@
   let progressSaveTimer = null;
   let activeKaraokeSentIdx = -1;
   let activePopoverVocabWord = "";
+  let activePopoverVocabIdx = -1;
 
-  // Original PDF Viewer State
+  // Original PDF Viewer & Split-Screen Companion State
   const originPdfDocCache = new Map();
   let originPdfActiveDoc = null;
   let originPdfActiveName = "";
   let originPdfCurrentPage = 1;
   let originPdfZoom = 1.3;
   let originPdfRenderToken = 0;
+  let isPdfSplitOpen = false;
+  let pdfSplitZoom = 1.05;
+  let pdfSplitRenderToken = 0;
+
+  // Quick Word Card, Typography, Dictation & Playlist Queue State (Round 2 P0)
+  let activeQuickWordData = null;
+  let quickWordReqToken = 0;
+  let isDictationActive = false;
+  let dictationMode = "full"; // "full" | "cloze"
+  let playlistQueue = [];
+  let lastSentenceStartMs = 0;
+  let lastSentenceDurationMs = 2600;
 
   // Shadowing, EPUB & SRS State (P1-P2)
   let isShadowRecording = false;
@@ -123,10 +136,27 @@
     btnLayoutGrouped: document.getElementById("btnLayoutGrouped"),
     btnLayoutGrid: document.getElementById("btnLayoutGrid"),
     shelfStatsSummary: document.getElementById("shelfStatsSummary"),
+    btnStartFilteredRadio: document.getElementById("btnStartFilteredRadio"),
+    playlistQueueChip: document.getElementById("playlistQueueChip"),
+    playlistQueueLabel: document.getElementById("playlistQueueLabel"),
+    btnPlayQueueNow: document.getElementById("btnPlayQueueNow"),
+    btnClearQueue: document.getElementById("btnClearQueue"),
     btnResetFilters: document.getElementById("btnResetFilters"),
     shelfCardsContainer: document.getElementById("shelfCardsContainer"),
 
     readerWorkspace: document.getElementById("readerWorkspace"),
+    pdfSplitPane: document.getElementById("pdfSplitPane"),
+    pdfSplitFileName: document.getElementById("pdfSplitFileName"),
+    btnPdfSplitPrev: document.getElementById("btnPdfSplitPrev"),
+    pdfSplitPageLabel: document.getElementById("pdfSplitPageLabel"),
+    btnPdfSplitNext: document.getElementById("btnPdfSplitNext"),
+    btnPdfSplitZoomOut: document.getElementById("btnPdfSplitZoomOut"),
+    pdfSplitZoomLabel: document.getElementById("pdfSplitZoomLabel"),
+    btnPdfSplitZoomIn: document.getElementById("btnPdfSplitZoomIn"),
+    btnPdfSplitExpand: document.getElementById("btnPdfSplitExpand"),
+    btnPdfSplitClose: document.getElementById("btnPdfSplitClose"),
+    pdfSplitLoading: document.getElementById("pdfSplitLoading"),
+    pdfSplitCanvas: document.getElementById("pdfSplitCanvas"),
     btnBackToShelf: document.getElementById("btnBackToShelf"),
     btnToggleArticleDone: document.getElementById("btnToggleArticleDone"),
     btnPrevArticle: document.getElementById("btnPrevArticle"),
@@ -150,15 +180,32 @@
     btnPrevSent: document.getElementById("btnPrevSent"),
     btnNextSent: document.getElementById("btnNextSent"),
     btnLoopSent: document.getElementById("btnLoopSent"),
+    selectShadowGap: document.getElementById("selectShadowGap"),
     selectTtsEngine: document.getElementById("selectTtsEngine"),
     browserVoiceWrap: document.getElementById("browserVoiceWrap"),
     selectBrowserVoice: document.getElementById("selectBrowserVoice"),
     selectSpeed: document.getElementById("selectSpeed"),
     btnToggleZh: document.getElementById("btnToggleZh"),
+    btnBlurZh: document.getElementById("btnBlurZh"),
+    btnToggleDictation: document.getElementById("btnToggleDictation"),
     btnTogglePdfOrigin: document.getElementById("btnTogglePdfOrigin"),
     btnPracticeModal: document.getElementById("btnPracticeModal"),
     btnExportArticleGuide: document.getElementById("btnExportArticleGuide"),
+    btnTypographyPopover: document.getElementById("btnTypographyPopover"),
+    btnToggleTutorPane: document.getElementById("btnToggleTutorPane"),
     ttsStatusText: document.getElementById("ttsStatusText"),
+
+    dictationPanel: document.getElementById("dictationPanel"),
+    dictationSentBadge: document.getElementById("dictationSentBadge"),
+    btnDictPlay: document.getElementById("btnDictPlay"),
+    btnDictSlow: document.getElementById("btnDictSlow"),
+    btnDictPeek: document.getElementById("btnDictPeek"),
+    btnDictNext: document.getElementById("btnDictNext"),
+    btnDictClose: document.getElementById("btnDictClose"),
+    dictationClozePrompt: document.getElementById("dictationClozePrompt"),
+    dictationInput: document.getElementById("dictationInput"),
+    btnDictCheck: document.getElementById("btnDictCheck"),
+    dictationDiffBox: document.getElementById("dictationDiffBox"),
 
     anchorIndexLabel: document.getElementById("anchorIndexLabel"),
     anchorSentenceText: document.getElementById("anchorSentenceText"),
@@ -194,6 +241,25 @@
     btnVocabPopSpeak: document.getElementById("btnVocabPopSpeak"),
     vocabPopMeaning: document.getElementById("vocabPopMeaning"),
     vocabPopSource: document.getElementById("vocabPopSource"),
+    vocabPopSrsBadge: document.getElementById("vocabPopSrsBadge"),
+    btnVocabPopKnown: document.getElementById("btnVocabPopKnown"),
+
+    quickWordPopover: document.getElementById("quickWordPopover"),
+    qwWord: document.getElementById("qwWord"),
+    qwPhonetic: document.getElementById("qwPhonetic"),
+    qwPos: document.getElementById("qwPos"),
+    qwLemmaRow: document.getElementById("qwLemmaRow"),
+    qwMeaning: document.getElementById("qwMeaning"),
+    qwNuance: document.getElementById("qwNuance"),
+    btnQwClose: document.getElementById("btnQwClose"),
+    btnQwSpeak: document.getElementById("btnQwSpeak"),
+    btnQwSave: document.getElementById("btnQwSave"),
+    btnQwAskTutor: document.getElementById("btnQwAskTutor"),
+
+    typographyPopover: document.getElementById("typographyPopover"),
+    btnFontSmaller: document.getElementById("btnFontSmaller"),
+    typoFontSizeLabel: document.getElementById("typoFontSizeLabel"),
+    btnFontLarger: document.getElementById("btnFontLarger"),
 
     btnImportPdf: document.getElementById("btnImportPdf"),
     btnOpenExternal: document.getElementById("btnOpenExternal"),
@@ -292,6 +358,7 @@
 
     pdfOriginModal: document.getElementById("pdfOriginModal"),
     pdfOriginFileName: document.getElementById("pdfOriginFileName"),
+    btnPdfModalToSplit: document.getElementById("btnPdfModalToSplit"),
     btnPdfOriginPrev: document.getElementById("btnPdfOriginPrev"),
     pdfOriginPageLabel: document.getElementById("pdfOriginPageLabel"),
     btnPdfOriginNext: document.getElementById("btnPdfOriginNext"),
@@ -998,6 +1065,7 @@
            </div>`
         : "";
       const readBtnLabel = !isDone && (art.lastSentenceIdx || 0) > 0 ? "📖 继续精读" : "📖 精读";
+      const inQueue = playlistQueue.includes(art.id);
       return `
         <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""}" data-card-id="${escapeHtml(art.id)}">
           <div class="shelf-card-badges">
@@ -1025,6 +1093,9 @@
             <span class="shelf-card-meta">${art._sentCount} 句 · ${escapeHtml(art._lengthLabel || `~${art._wordCount} 词`)}</span>
             <div class="shelf-card-actions">
               <button class="btn btn-primary btn-sm" data-open-read="${escapeHtml(art.id)}">${readBtnLabel}</button>
+              <button class="btn-mini ${inQueue ? "in-queue" : ""}" data-queue-art="${escapeHtml(art.id)}" title="加入或移出连续听读电台队列">${
+                inQueue ? "✓ 队列" : "＋队列"
+              }</button>
               <button class="btn-mini" data-edit-cat="${escapeHtml(art.id)}" title="修改此文章分类与标签">🏷️ 分类</button>
               <button class="btn-mini" data-toggle-done="${escapeHtml(art.id)}" title="切换已精读/未读状态">${
                 isDone ? "↺ 未读" : "✓ 已学"
@@ -1077,6 +1148,12 @@
       node.addEventListener("click", () => {
         const id = node.getAttribute("data-open-read");
         selectArticle(id, true);
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-queue-art]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        toggleArticleInPlaylist(btn.getAttribute("data-queue-art"));
       });
     });
 
@@ -1184,38 +1261,103 @@
 
   function updatePdfOriginButtonVisibility() {
     if (!el.btnTogglePdfOrigin) return;
-    el.btnTogglePdfOrigin.classList.toggle("hidden", !isCurrentArticleFromPdf());
+    const hasPdf = isCurrentArticleFromPdf();
+    el.btnTogglePdfOrigin.classList.toggle("hidden", !hasPdf);
+    el.btnTogglePdfOrigin.classList.toggle("active", hasPdf && isPdfSplitOpen);
   }
 
-  // P0 #2: Build in-text saved vocabulary highlights inside any sentence text
+  // Round 2 P0 #1: Inflection/lemma stemmer, 4-tier SRS mastery fading & quick inline word card
+  function normalizeLatinStem(rawToken) {
+    const w = String(rawToken || "").trim().toLowerCase();
+    if (w.length < 4 || !/^[a-zà-öø-ÿ]+$/.test(w)) return w;
+    if (w.endsWith("ies") && w.length > 4) return w.slice(0, -3) + "y";
+    if (w.endsWith("ied") && w.length > 4) return w.slice(0, -3) + "y";
+    if (w.endsWith("ves") && w.length > 4) return w.slice(0, -3) + "f";
+    if (w.endsWith("ing") && w.length > 5) {
+      let base = w.slice(0, -3);
+      if (base.length >= 3 && base[base.length - 1] === base[base.length - 2]) {
+        base = base.slice(0, -1);
+      }
+      return base;
+    }
+    if (w.endsWith("ed") && w.length > 4) {
+      let base = w.slice(0, -2);
+      if (base.length >= 3 && base[base.length - 1] === base[base.length - 2]) {
+        base = base.slice(0, -1);
+      }
+      return base;
+    }
+    if (w.endsWith("es") && w.length > 4 && /(s|x|z|ch|sh|o)es$/.test(w)) {
+      return w.slice(0, -2);
+    }
+    if (w.endsWith("s") && w.length > 3 && !/(ss|us|is)$/.test(w)) {
+      return w.slice(0, -1);
+    }
+    return w;
+  }
+
+  function getVocabSrsTier(vocabItem) {
+    const lvl = Number(vocabItem?.srsLevel) || 0;
+    if (vocabItem?.known || lvl >= 5) return 4;
+    if (lvl === 4) return 3;
+    if (lvl >= 2) return 2;
+    return 1;
+  }
+
   function getSortedVocabMatchers() {
-    const seen = new Set();
-    const matchers = [];
-    for (let i = 0; i < vocabList.length; i++) {
-      const rawW = String(vocabList[i]?.word || "").trim();
+    const seenPhrase = new Set();
+    const phraseMatchers = [];
+    const stemMap = new Map();
+
+    for (let i = 0; i < vocabList.length && i < 500; i++) {
+      const item = vocabList[i];
+      const rawW = String(item?.word || "").trim();
       if (rawW.length < 2) continue;
       const lower = rawW.toLowerCase();
-      if (seen.has(lower)) continue;
-      seen.add(lower);
-      const isWordBounded = /^[\p{L}\p{N}'\- ]+$/u.test(rawW) && !/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(rawW);
-      matchers.push({ word: rawW, lower, vocabIdx: i, isWordBounded });
-      if (matchers.length >= 400) break;
+      const srsTier = getVocabSrsTier(item);
+      const isCjkTerm = /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(rawW);
+      const isSingleLatinWord = !isCjkTerm && /^[a-zà-öø-ÿ'\-]+$/i.test(rawW) && !rawW.includes(" ");
+
+      if (isSingleLatinWord) {
+        const variants = [
+          lower,
+          normalizeLatinStem(lower),
+          lower.endsWith("e") ? lower.slice(0, -1) : "",
+        ];
+        if (item.lemma) {
+          const lem = String(item.lemma).trim().toLowerCase();
+          variants.push(lem, normalizeLatinStem(lem), lem.endsWith("e") ? lem.slice(0, -1) : "");
+        }
+        for (const key of variants) {
+          if (key && key.length >= 3 && !stemMap.has(key)) {
+            stemMap.set(key, { vocabIdx: i, srsTier });
+          }
+        }
+      }
+
+      if (!seenPhrase.has(lower)) {
+        seenPhrase.add(lower);
+        const isWordBounded = /^[\p{L}\p{N}'\- ]+$/u.test(rawW) && !isCjkTerm;
+        phraseMatchers.push({ word: rawW, lower, vocabIdx: i, isWordBounded, srsTier });
+      }
     }
-    matchers.sort((a, b) => b.lower.length - a.lower.length);
-    return matchers;
+
+    phraseMatchers.sort((a, b) => b.lower.length - a.lower.length);
+    return { phraseMatchers, stemMap };
   }
 
-  function renderSentenceBodyWithVocab(rawText, matchers = null) {
+  function findVocabHitsInText(rawText, matcherBundle = null) {
     const text = String(rawText || "");
-    if (!text) return "";
-    const list = matchers || getSortedVocabMatchers();
-    if (!list.length) return escapeHtml(text);
+    if (!text) return [];
+    const bundle = matcherBundle || getSortedVocabMatchers();
+    const { phraseMatchers, stemMap } = bundle;
+    if (!phraseMatchers.length && !stemMap.size) return [];
 
     const lowerText = text.toLowerCase();
     const hits = [];
     const isWordChar = (ch) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
 
-    for (const m of list) {
+    for (const m of phraseMatchers) {
       let fromIdx = 0;
       while (fromIdx < lowerText.length) {
         const pos = lowerText.indexOf(m.lower, fromIdx);
@@ -1230,15 +1372,38 @@
         if (boundaryOk) {
           const overlaps = hits.some((h) => !(end <= h.start || pos >= h.end));
           if (!overlaps) {
-            hits.push({ start: pos, end, vocabIdx: m.vocabIdx });
+            hits.push({ start: pos, end, vocabIdx: m.vocabIdx, srsTier: m.srsTier });
           }
         }
         fromIdx = pos + Math.max(1, m.lower.length);
       }
     }
 
-    if (!hits.length) return escapeHtml(text);
+    if (stemMap.size > 0) {
+      const wordRe = /[A-Za-zÀ-ÖØ-öø-ÿ]{3,}/g;
+      let wm;
+      while ((wm = wordRe.exec(text)) !== null) {
+        const pos = wm.index;
+        const end = pos + wm[0].length;
+        if (hits.some((h) => !(end <= h.start || pos >= h.end))) continue;
+        const tokLower = wm[0].toLowerCase();
+        const stem = normalizeLatinStem(tokLower);
+        const match = stemMap.get(tokLower) || stemMap.get(stem);
+        if (match) {
+          hits.push({ start: pos, end, vocabIdx: match.vocabIdx, srsTier: match.srsTier });
+        }
+      }
+    }
+
     hits.sort((a, b) => a.start - b.start);
+    return hits;
+  }
+
+  function renderSentenceBodyWithVocab(rawText, matcherBundle = null) {
+    const text = String(rawText || "");
+    if (!text) return "";
+    const hits = findVocabHitsInText(text, matcherBundle);
+    if (!hits.length) return escapeHtml(text);
 
     let out = "";
     let cursor = 0;
@@ -1246,7 +1411,9 @@
       if (h.start > cursor) {
         out += escapeHtml(text.slice(cursor, h.start));
       }
-      out += `<mark class="ed-vocab-hit" data-vocab-hit="${h.vocabIdx}">${escapeHtml(text.slice(h.start, h.end))}</mark>`;
+      out += `<mark class="ed-vocab-hit srs-tier-${h.srsTier || 1}" data-vocab-hit="${h.vocabIdx}">${escapeHtml(
+        text.slice(h.start, h.end)
+      )}</mark>`;
       cursor = h.end;
     }
     if (cursor < text.length) {
@@ -1255,23 +1422,60 @@
     return out;
   }
 
+  function computeArticleCoverageMeta(matcherBundle = null) {
+    if (!currentArticle || !flatSentences.length) return { coveragePct: 100, activeHits: 0 };
+    const bundle = matcherBundle || getSortedVocabMatchers();
+    const matchedVocabIndices = new Set();
+    let learningVocabHits = 0;
+    const seenLearning = new Set();
+
+    for (const s of flatSentences) {
+      const hits = findVocabHitsInText(s.en, bundle);
+      for (const h of hits) {
+        matchedVocabIndices.add(h.vocabIdx);
+        if ((h.srsTier || 1) <= 3 && !seenLearning.has(h.vocabIdx)) {
+          seenLearning.add(h.vocabIdx);
+          learningVocabHits++;
+        }
+      }
+    }
+    const denom = Math.max(20, currentArticle._wordCount || flatSentences.length * 14);
+    const coveragePct = Math.max(70, Math.min(100, Math.round(((denom - learningVocabHits) / denom) * 100)));
+    return { coveragePct, activeHits: matchedVocabIndices.size, learningHits: learningVocabHits };
+  }
+
   function refreshSentenceVocabHighlights() {
     if (!currentArticle || !el.articleContainer) return;
-    const matchers = getSortedVocabMatchers();
+    const bundle = getSortedVocabMatchers();
     el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
       const idx = parseInt(span.getAttribute("data-sent-idx"), 10);
       if (idx === activeKaraokeSentIdx) return;
       const bodySpan = span.querySelector(".ed-sent-body");
       const sentObj = flatSentences[idx];
       if (bodySpan && sentObj) {
-        bodySpan.innerHTML = renderSentenceBodyWithVocab(sentObj.en, matchers);
+        bodySpan.innerHTML = renderSentenceBodyWithVocab(sentObj.en, bundle);
       }
     });
+    el.articleContainer.querySelectorAll(".ed-vocab-hit").forEach((markEl) => {
+      markEl.addEventListener("mouseenter", () => {
+        const vIdx = parseInt(markEl.getAttribute("data-vocab-hit"), 10);
+        showVocabHitPopover(markEl, vIdx);
+      });
+    });
+    const covBadge = document.getElementById("articleCoverageBadge");
+    if (covBadge) {
+      const cov = computeArticleCoverageMeta(bundle);
+      covBadge.textContent = `📊 熟词覆盖 ${cov.coveragePct}%${
+        cov.activeHits > 0 ? ` · 命中生词本 ${cov.activeHits} 词` : ""
+      }`;
+    }
   }
 
   function showVocabHitPopover(markEl, vocabIdx) {
     const item = vocabList[vocabIdx];
     if (!item || !el.vocabHitPopover) return;
+    hideQuickWordPopover();
+    activePopoverVocabIdx = vocabIdx;
     activePopoverVocabWord = item.word || "";
     el.vocabPopWord.textContent = item.word || "";
     el.vocabPopMeaning.textContent = item.meaning_zh || "（已收藏词条）";
@@ -1281,17 +1485,180 @@
     } else {
       el.vocabPopSource.classList.add("hidden");
     }
+    const lvl = Number(item.srsLevel) || 0;
+    const isKnown = Boolean(item.known || lvl >= 5);
+    if (el.vocabPopSrsBadge) {
+      el.vocabPopSrsBadge.textContent = isKnown ? "✓ 已熟知 (Lv.5)" : `SRS Lv.${lvl}/5`;
+    }
+    if (el.btnVocabPopKnown) {
+      el.btnVocabPopKnown.textContent = isKnown ? "↺ 恢复重点高亮" : "✓ 标为已熟知";
+    }
     el.vocabHitPopover.classList.remove("hidden");
     const rect = markEl.getBoundingClientRect();
     const popWidth = 300;
     const left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, rect.left + rect.width / 2 - popWidth / 2));
-    const top = rect.bottom + 8 + 140 > window.innerHeight ? Math.max(60, rect.top - 128) : rect.bottom + 8;
+    const top = rect.bottom + 8 + 165 > window.innerHeight ? Math.max(60, rect.top - 155) : rect.bottom + 8;
     el.vocabHitPopover.style.left = `${left}px`;
     el.vocabHitPopover.style.top = `${top}px`;
   }
 
   function hideVocabHitPopover() {
     if (el.vocabHitPopover) el.vocabHitPopover.classList.add("hidden");
+  }
+
+  function hideQuickWordPopover() {
+    quickWordReqToken++;
+    if (el.quickWordPopover) el.quickWordPopover.classList.add("hidden");
+  }
+
+  function extractClickedWordAtPoint(clientX, clientY) {
+    let range = null;
+    if (document.caretRangeFromPoint) {
+      range = document.caretRangeFromPoint(clientX, clientY);
+    } else if (document.caretPositionFromPoint) {
+      const pos = document.caretPositionFromPoint(clientX, clientY);
+      if (pos && pos.offsetNode) {
+        range = document.createRange();
+        range.setStart(pos.offsetNode, pos.offset);
+        range.collapse(true);
+      }
+    }
+    if (!range || !range.startContainer || range.startContainer.nodeType !== Node.TEXT_NODE) {
+      return null;
+    }
+    const text = range.startContainer.textContent || "";
+    const offset = range.startOffset;
+    const isWordCh = (c) => Boolean(c && /[\p{L}\p{N}'\-]/u.test(c));
+    let start = offset;
+    let end = offset;
+    if (start > 0 && !isWordCh(text[start]) && isWordCh(text[start - 1])) {
+      start--;
+      end--;
+    }
+    while (start > 0 && isWordCh(text[start - 1])) start--;
+    while (end < text.length && isWordCh(text[end])) end++;
+    const word = text.slice(start, end).replace(/^['\-]+|['\-]+$/g, "").trim();
+    if (word.length < 2) return null;
+    const wordRange = document.createRange();
+    wordRange.setStart(range.startContainer, start);
+    wordRange.setEnd(range.startContainer, end);
+    return { word, rect: wordRange.getBoundingClientRect() };
+  }
+
+  function findInstantLocalWordMatch(rawWord) {
+    const clean = String(rawWord || "").trim();
+    const lower = clean.toLowerCase();
+    const stem = normalizeLatinStem(lower);
+
+    for (const v of currentArticle?.vocabulary || []) {
+      const vw = String(v.word || "").trim().toLowerCase();
+      if (vw === lower || (vw.length >= 3 && normalizeLatinStem(vw) === stem)) {
+        return {
+          word: clean,
+          lemma: v.word,
+          phonetic: v.phonetic || "",
+          pos: "本文核心词",
+          meaning_zh: v.meaning_zh || "",
+          nuance_zh: v.economist_usage || "",
+        };
+      }
+    }
+
+    for (const v of vocabList) {
+      const vw = String(v.word || "").trim().toLowerCase();
+      const vl = String(v.lemma || "").trim().toLowerCase();
+      if (vw === lower || vl === lower || (vw.length >= 3 && normalizeLatinStem(vw) === stem)) {
+        return {
+          word: clean,
+          lemma: v.lemma || v.word,
+          phonetic: v.phonetic || "",
+          pos: "生词本已存",
+          meaning_zh: v.meaning_zh || "",
+          nuance_zh: v.source_sentence ? `收藏原句：${v.source_sentence}` : "",
+        };
+      }
+    }
+    return null;
+  }
+
+  async function openQuickWordCard({ word, sentence = "", anchorRect = null }) {
+    const cleanWord = String(word || "").trim();
+    if (!cleanWord || !el.quickWordPopover) return;
+    hideVocabHitPopover();
+    const myReq = ++quickWordReqToken;
+
+    const positionPopover = () => {
+      const popWidth = 330;
+      const r = anchorRect || { left: window.innerWidth / 2 - 40, width: 80, top: 180, bottom: 205 };
+      const left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, r.left + r.width / 2 - popWidth / 2));
+      const top = r.bottom + 10 + 195 > window.innerHeight ? Math.max(60, r.top - 185) : r.bottom + 10;
+      el.quickWordPopover.style.left = `${left}px`;
+      el.quickWordPopover.style.top = `${top}px`;
+    };
+
+    const applyCardData = (data) => {
+      activeQuickWordData = {
+        word: data.word || cleanWord,
+        lemma: data.lemma || "",
+        phonetic: data.phonetic || "",
+        pos: data.pos || "",
+        meaning_zh: data.meaning_zh || "",
+        nuance_zh: data.nuance_zh || "",
+        sentence: sentence || flatSentences[currentSentenceIdx]?.en || "",
+      };
+      el.qwWord.textContent = activeQuickWordData.word;
+      el.qwPhonetic.textContent = activeQuickWordData.phonetic ? `/${activeQuickWordData.phonetic.replace(/^\/|\/$/g, "")}/` : "";
+      el.qwPos.textContent = activeQuickWordData.pos || "词条";
+      el.qwPos.classList.toggle("hidden", !activeQuickWordData.pos);
+      const showLemma =
+        activeQuickWordData.lemma &&
+        activeQuickWordData.lemma.toLowerCase() !== activeQuickWordData.word.toLowerCase();
+      if (showLemma) {
+        el.qwLemmaRow.textContent = `词根原形 (Lemma)：${activeQuickWordData.lemma}`;
+        el.qwLemmaRow.classList.remove("hidden");
+      } else {
+        el.qwLemmaRow.classList.add("hidden");
+      }
+      el.qwMeaning.textContent = activeQuickWordData.meaning_zh;
+      el.qwNuance.textContent = activeQuickWordData.nuance_zh;
+      el.qwNuance.classList.toggle("hidden", !activeQuickWordData.nuance_zh);
+    };
+
+    const localMatch = findInstantLocalWordMatch(cleanWord);
+    if (localMatch) {
+      applyCardData(localMatch);
+      el.quickWordPopover.classList.remove("hidden");
+      positionPopover();
+      return;
+    }
+
+    if (!requireApiKeyOrOpenSettings()) return;
+
+    applyCardData({
+      word: cleanWord,
+      lemma: "",
+      phonetic: "",
+      pos: "速查中",
+      meaning_zh: "⏳ 正在结合本句语境速查精准词义…",
+      nuance_zh: "",
+    });
+    el.quickWordPopover.classList.remove("hidden");
+    positionPopover();
+
+    try {
+      const res = await window.GeminiService.lookupWordCard({
+        word: cleanWord,
+        sentence: sentence || flatSentences[currentSentenceIdx]?.en || "",
+        lang: currentArticle?.lang || "en-GB",
+      });
+      if (myReq !== quickWordReqToken) return;
+      applyCardData(res || { word: cleanWord, meaning_zh: "未查到释义" });
+      positionPopover();
+    } catch (err) {
+      if (myReq !== quickWordReqToken) return;
+      el.qwPos.textContent = "提示";
+      el.qwMeaning.textContent = "速查失败：" + err.message;
+    }
   }
 
   // P0 #4: Word-level karaoke highlighting on the active sentence during browser TTS
@@ -1357,6 +1724,7 @@
   function selectArticle(articleId, switchToReader = false) {
     stopAllPlayback();
     hideVocabHitPopover();
+    hideQuickWordPopover();
     const found = articles.find((a) => a.id === articleId) || articles[0];
     if (!found) return;
     normalizeArticleRecord(found);
@@ -1377,6 +1745,15 @@
     populateBrowserVoicePicker();
     renderCurrentArticleBody();
     renderChatHistory();
+    syncMediaSessionMetadata();
+
+    if (isPdfSplitOpen) {
+      if (isCurrentArticleFromPdf()) {
+        togglePdfSplitDrawer(true);
+      } else {
+        togglePdfSplitDrawer(false);
+      }
+    }
 
     if (switchToReader) {
       switchMainView("reader");
@@ -1472,6 +1849,10 @@
 
     const readerLangMeta = getLanguageMeta(currentArticle.lang);
     const readerDiffMeta = getDifficultyMeta(currentArticle.difficulty);
+    const covMeta = computeArticleCoverageMeta(vocabMatchers);
+    const coverageBadgeHtml = `<span class="badge-coverage" id="articleCoverageBadge" title="基于你生词本中的待掌握词条估算本文熟词覆盖度">📊 熟词覆盖 ${
+      covMeta.coveragePct
+    }%${covMeta.activeHits > 0 ? ` · 命中生词本 ${covMeta.activeHits} 词` : ""}</span>`;
     const readerDiffHtml = readerDiffMeta.level
       ? `<span class="badge-diff ${readerDiffMeta.cls}" title="${escapeHtml(
           currentArticle.difficulty_reason || readerDiffMeta.fullLabel
@@ -1486,6 +1867,7 @@
         <span>${escapeHtml(currentArticle.section || "Article")}</span>
         <span class="badge-lang">${escapeHtml(readerLangMeta.flag)} ${escapeHtml(readerLangMeta.shortLabel)}</span>
         ${readerDiffHtml}
+        ${coverageBadgeHtml}
       </div>
       <h1 class="ed-title">${escapeHtml(currentArticle.title)}</h1>
       ${currentArticle.subtitle ? `<p class="ed-subtitle">${escapeHtml(currentArticle.subtitle)}</p>` : ""}
@@ -1513,6 +1895,20 @@
     el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
       const idx = parseInt(span.getAttribute("data-sent-idx"), 10);
       span.addEventListener("click", (ev) => {
+        if (ev.altKey) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          updateAnchorSentenceUI(idx, false, true);
+          const picked = extractClickedWordAtPoint(ev.clientX, ev.clientY);
+          if (picked) {
+            openQuickWordCard({
+              word: picked.word,
+              sentence: flatSentences[idx]?.en || "",
+              anchorRect: picked.rect,
+            });
+          }
+          return;
+        }
         const vocabHit = ev.target.closest(".ed-vocab-hit");
         if (vocabHit) {
           ev.stopPropagation();
@@ -1540,6 +1936,15 @@
       markEl.addEventListener("mouseenter", () => {
         const vIdx = parseInt(markEl.getAttribute("data-vocab-hit"), 10);
         showVocabHitPopover(markEl, vIdx);
+      });
+    });
+
+    // Bind click-to-toggle peek on blurred Chinese translation blocks
+    el.articleContainer.querySelectorAll(".ed-zh-block").forEach((zhEl) => {
+      zhEl.addEventListener("click", () => {
+        if (document.body.classList.contains("blur-zh")) {
+          zhEl.classList.toggle("peek-revealed");
+        }
       });
     });
 
@@ -1611,6 +2016,10 @@
     const sentObj = flatSentences[clamped];
     el.anchorIndexLabel.textContent = `#${clamped + 1} / ${flatSentences.length}`;
     el.anchorSentenceText.textContent = sentObj ? sentObj.en : "";
+
+    if (isDictationActive) {
+      syncDictationPanelToSentence();
+    }
 
     if (persistProgress && currentArticle) {
       scheduleProgressSave(currentArticle, clamped, flatSentences.length);
@@ -1872,24 +2281,66 @@
 
     const sent = flatSentences[idx];
     const rate = parseFloat(el.selectSpeed.value) || 1.0;
+    lastSentenceStartMs = Date.now();
 
-    const handleSentenceFinished = () => {
+    const handleArticleEndOrNextQueue = () => {
+      if (playlistQueue.length > 0 && playlistQueue[0] === currentArticle.id) {
+        playlistQueue.shift();
+      }
+      updatePlaylistQueueUI();
+      while (playlistQueue.length > 0) {
+        const nextArtId = playlistQueue.shift();
+        updatePlaylistQueueUI();
+        if (articles.some((a) => a.id === nextArtId) && nextArtId !== currentArticle.id) {
+          selectArticle(nextArtId, true);
+          showToast(`📻 连播下一篇：《${currentArticle.title}》`);
+          playSentenceAt(0, true);
+          return;
+        }
+      }
+      isPlayingArticle = false;
+      updatePlayButtonUI();
+      el.ttsStatusText.textContent = "🎉 全文朗读完毕！";
+    };
+
+    const waitShadowingSilenceGap = async (elapsedMs) => {
+      const gapMode = el.selectShadowGap ? el.selectShadowGap.value : "0";
+      if (!gapMode || gapMode === "0") return true;
+      let gapMs = 0;
+      if (gapMode === "auto_1") gapMs = elapsedMs;
+      else if (gapMode === "auto_1_3") gapMs = Math.round(elapsedMs * 1.3);
+      else if (gapMode === "fixed_3") gapMs = 3000;
+      gapMs = Math.max(1200, Math.min(18000, gapMs));
+
+      const endAt = Date.now() + gapMs;
+      while (Date.now() < endAt) {
+        if (myToken !== playbackSessionToken) return false;
+        const remainSec = Math.max(0, (endAt - Date.now()) / 1000);
+        el.ttsStatusText.textContent = `🎙️ 跟读留白 ${remainSec.toFixed(1)}s… 请开口复述第 #${idx + 1} 句`;
+        await new Promise((r) => setTimeout(r, 180));
+      }
+      return myToken === playbackSessionToken;
+    };
+
+    const handleSentenceFinished = async () => {
       if (myToken !== playbackSessionToken) return;
       articleAudio.ontimeupdate = null;
+      lastSentenceDurationMs = Math.max(1400, Math.min(16000, Date.now() - lastSentenceStartMs));
       if (!continuous) {
         isPlayingArticle = false;
         updatePlayButtonUI();
         el.ttsStatusText.textContent = `第 ${idx + 1} 句朗读完毕`;
         return;
       }
+      const stillValid = await waitShadowingSilenceGap(lastSentenceDurationMs);
+      if (!stillValid) return;
+
       if (isLoopingSentence) {
         playSentenceAt(idx, true);
       } else if (idx + 1 < flatSentences.length) {
         playSentenceAt(idx + 1, true);
       } else {
-        isPlayingArticle = false;
-        updatePlayButtonUI();
-        el.ttsStatusText.textContent = "🎉 全文朗读完毕！";
+        handleArticleEndOrNextQueue();
       }
     };
 
@@ -2017,9 +2468,7 @@
           if (nextGlobalIdx < flatSentences.length) {
             playSentenceAt(nextGlobalIdx, true);
           } else {
-            isPlayingArticle = false;
-            updatePlayButtonUI();
-            el.ttsStatusText.textContent = "🎉 全文朗读完毕！";
+            handleArticleEndOrNextQueue();
           }
         };
 
@@ -2161,7 +2610,7 @@
       el.selectedPhraseRow.classList.remove("hidden");
 
       const rect = range.getBoundingClientRect();
-      const toolbarWidth = Math.min(480, window.innerWidth - 24);
+      const toolbarWidth = Math.min(540, window.innerWidth - 24);
       const left = Math.max(12, Math.min(window.innerWidth - toolbarWidth - 12, rect.left + rect.width / 2 - toolbarWidth / 2));
       const top = Math.max(60, rect.top - 46);
       el.selectionToolbar.style.left = `${left}px`;
@@ -2171,6 +2620,9 @@
   });
 
   document.addEventListener("mousedown", (e) => {
+    if (!e.altKey) {
+      document.body.classList.remove("alt-peeking");
+    }
     if (
       el.vocabHitPopover &&
       !el.vocabHitPopover.classList.contains("hidden") &&
@@ -2178,6 +2630,22 @@
       !e.target.closest(".ed-vocab-hit")
     ) {
       hideVocabHitPopover();
+    }
+    if (
+      el.quickWordPopover &&
+      !el.quickWordPopover.classList.contains("hidden") &&
+      !e.target.closest("#quickWordPopover") &&
+      !e.target.closest("#selectionToolbar")
+    ) {
+      hideQuickWordPopover();
+    }
+    if (
+      el.typographyPopover &&
+      !el.typographyPopover.classList.contains("hidden") &&
+      !e.target.closest("#typographyPopover") &&
+      !e.target.closest("#btnTypographyPopover")
+    ) {
+      el.typographyPopover.classList.add("hidden");
     }
   });
 
@@ -2256,7 +2724,15 @@
       }
       if (!phrase) return;
 
-      if (action === "grammar") {
+      if (action === "quickdict") {
+        const sel = window.getSelection();
+        const anchorRect = sel && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
+        openQuickWordCard({
+          word: phrase,
+          sentence: flatSentences[currentSentenceIdx]?.en || "",
+          anchorRect,
+        });
+      } else if (action === "grammar") {
         submitTutorQuestion({
           questionText: `请解析划选片段 "${phrase}" 在当前句子中的语法结构与作用，并顺带梳理整句主干。`,
           mode: "grammar",
@@ -2497,6 +2973,8 @@
     vocabList.unshift({
       id: "v_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
       word: entry.word,
+      lemma: entry.lemma || "",
+      phonetic: entry.phonetic || "",
       meaning_zh: entry.meaning_zh || "",
       source_sentence: entry.source_sentence || "",
       article_title: entry.article_title || "",
@@ -3145,14 +3623,100 @@
     } catch {}
   }
 
-  // P0 #3: Original PDF Page Layout & Chart Viewer
-  async function openOriginalPdfViewer() {
+  // P0 #3 & Round 2 P0 #2: Shared Original PDF Loader, Docked Split-Screen Companion & Full Modal Viewer
+  async function ensureOriginPdfDocLoaded(pdfName) {
+    if (!window.pdfjsLib) {
+      throw new Error("PDF.js 渲染组件未就绪");
+    }
+    let pdfDoc = originPdfDocCache.get(pdfName);
+    if (!pdfDoc) {
+      const res = await fetch(`/api/pdfs/${encodeURIComponent(pdfName)}`);
+      if (!res.ok) {
+        throw new Error(`本地 pdfs/ 目录中未找到 ${pdfName} (HTTP ${res.status})`);
+      }
+      const buf = await res.arrayBuffer();
+      pdfDoc = await window.pdfjsLib.getDocument({ data: buf }).promise;
+      originPdfDocCache.set(pdfName, pdfDoc);
+    }
+    originPdfActiveDoc = pdfDoc;
+    originPdfActiveName = pdfName;
+    return pdfDoc;
+  }
+
+  async function renderPdfSplitPage() {
+    if (!isPdfSplitOpen || !originPdfActiveDoc || !el.pdfSplitCanvas) return;
+    const myRender = ++pdfSplitRenderToken;
+    const total = originPdfActiveDoc.numPages;
+    originPdfCurrentPage = Math.max(1, Math.min(total, originPdfCurrentPage));
+    if (el.pdfSplitPageLabel) {
+      el.pdfSplitPageLabel.textContent = `${originPdfCurrentPage} / ${total}`;
+    }
+    if (el.pdfSplitZoomLabel) {
+      el.pdfSplitZoomLabel.textContent = `${Math.round(pdfSplitZoom * 100)}%`;
+    }
+    if (el.btnPdfSplitPrev) el.btnPdfSplitPrev.disabled = originPdfCurrentPage <= 1;
+    if (el.btnPdfSplitNext) el.btnPdfSplitNext.disabled = originPdfCurrentPage >= total;
+    if (el.pdfSplitLoading) {
+      el.pdfSplitLoading.textContent = `正在渲染第 ${originPdfCurrentPage} 页…`;
+      el.pdfSplitLoading.classList.remove("hidden");
+    }
+    try {
+      const page = await originPdfActiveDoc.getPage(originPdfCurrentPage);
+      if (myRender !== pdfSplitRenderToken) return;
+      const viewport = page.getViewport({ scale: pdfSplitZoom });
+      const ctx = el.pdfSplitCanvas.getContext("2d");
+      el.pdfSplitCanvas.width = Math.floor(viewport.width);
+      el.pdfSplitCanvas.height = Math.floor(viewport.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      if (myRender === pdfSplitRenderToken && el.pdfSplitLoading) {
+        el.pdfSplitLoading.classList.add("hidden");
+      }
+    } catch (err) {
+      if (el.pdfSplitLoading) {
+        el.pdfSplitLoading.textContent = "渲染失败: " + err.message;
+      }
+    }
+  }
+
+  async function togglePdfSplitDrawer(forceOpen = null) {
     if (!isCurrentArticleFromPdf()) {
-      showToast("当前文章并非来源于本地 PDF 文档");
+      isPdfSplitOpen = false;
+      el.pdfSplitPane?.classList.add("hidden");
+      el.readerWorkspace?.classList.remove("pdf-split-open");
+      updatePdfOriginButtonVisibility();
+      if (forceOpen === true) showToast("当前文章并非来源于本地 PDF 文档");
       return;
     }
-    if (!window.pdfjsLib) {
-      showToast("PDF.js 渲染组件未就绪");
+    isPdfSplitOpen = typeof forceOpen === "boolean" ? forceOpen : !isPdfSplitOpen;
+    el.pdfSplitPane?.classList.toggle("hidden", !isPdfSplitOpen);
+    el.readerWorkspace?.classList.toggle("pdf-split-open", isPdfSplitOpen);
+    updatePdfOriginButtonVisibility();
+    if (!isPdfSplitOpen) return;
+
+    const pdfName = String(currentArticle.sourceFile || "").trim();
+    if (el.pdfSplitFileName) el.pdfSplitFileName.textContent = pdfName;
+    if (el.pdfSplitLoading) {
+      el.pdfSplitLoading.textContent = `正在加载《${pdfName}》…`;
+      el.pdfSplitLoading.classList.remove("hidden");
+    }
+    try {
+      const pdfDoc = await ensureOriginPdfDocLoaded(pdfName);
+      const startPage =
+        currentArticle.pageNumber && currentArticle.pageNumber < 999 ? currentArticle.pageNumber : 1;
+      originPdfCurrentPage = Math.max(1, Math.min(pdfDoc.numPages, startPage));
+      await renderPdfSplitPage();
+    } catch (err) {
+      if (el.pdfSplitLoading) {
+        el.pdfSplitLoading.textContent = "❌ " + err.message;
+        el.pdfSplitLoading.classList.remove("hidden");
+      }
+      showToast(err.message, 4500);
+    }
+  }
+
+  async function openOriginalPdfViewer(preservePage = false) {
+    if (!isCurrentArticleFromPdf()) {
+      showToast("当前文章并非来源于本地 PDF 文档");
       return;
     }
     const pdfName = String(currentArticle.sourceFile || "").trim();
@@ -3164,21 +3728,12 @@
     openModal("pdfOriginModal");
 
     try {
-      let pdfDoc = originPdfDocCache.get(pdfName);
-      if (!pdfDoc) {
-        const res = await fetch(`/api/pdfs/${encodeURIComponent(pdfName)}`);
-        if (!res.ok) {
-          throw new Error(`本地 pdfs/ 目录中未找到 ${pdfName} (HTTP ${res.status})`);
-        }
-        const buf = await res.arrayBuffer();
-        pdfDoc = await window.pdfjsLib.getDocument({ data: buf }).promise;
-        originPdfDocCache.set(pdfName, pdfDoc);
+      const pdfDoc = await ensureOriginPdfDocLoaded(pdfName);
+      if (!preservePage) {
+        const startPage =
+          currentArticle.pageNumber && currentArticle.pageNumber < 999 ? currentArticle.pageNumber : 1;
+        originPdfCurrentPage = Math.max(1, Math.min(pdfDoc.numPages, startPage));
       }
-      originPdfActiveDoc = pdfDoc;
-      originPdfActiveName = pdfName;
-      const startPage =
-        currentArticle.pageNumber && currentArticle.pageNumber < 999 ? currentArticle.pageNumber : 1;
-      originPdfCurrentPage = Math.max(1, Math.min(pdfDoc.numPages, startPage));
       await renderOriginPdfPage();
     } catch (err) {
       if (el.pdfOriginLoading) {
@@ -3871,6 +4426,295 @@
     showToast("📤 已导出本文完整双语精读讲义 (.md)");
   }
 
+  // Round 2 P0 #3: Typography Studio, Warm Sepia, Blur-to-Peek, Zen Focus & MediaSession API
+  const TYPO_STORAGE_KEY = "ai_reader_typography_v1";
+  const SERIF_FONT_STACK =
+    'Georgia, "Source Serif 4", "Noto Serif CJK JP", "Noto Serif CJK SC", "Yu Mincho", "Hiragino Mincho ProN", "Songti SC", "SimSun", "Times New Roman", serif';
+  const SANS_FONT_STACK =
+    '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", sans-serif';
+
+  function getTypographySettings() {
+    const legacyDark = localStorage.getItem("econ_dark_mode") === "1";
+    const defaults = {
+      theme: legacyDark ? "dark" : "light",
+      fontSize: 19,
+      lineHeight: "1.82",
+      fontStyle: "serif",
+      maxWidth: "760px",
+      blurZh: false,
+      tutorCollapsed: false,
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem(TYPO_STORAGE_KEY) || "{}");
+      return { ...defaults, ...saved };
+    } catch {
+      return defaults;
+    }
+  }
+
+  function applyTypographySettings(partial = {}) {
+    const s = { ...getTypographySettings(), ...partial };
+    s.fontSize = Math.max(15, Math.min(26, Number(s.fontSize) || 19));
+    localStorage.setItem(TYPO_STORAGE_KEY, JSON.stringify(s));
+    localStorage.setItem("econ_dark_mode", s.theme === "dark" ? "1" : "0");
+
+    document.body.classList.toggle("dark-mode", s.theme === "dark");
+    document.body.classList.toggle("sepia-mode", s.theme === "sepia");
+    if (el.themeIcon) {
+      el.themeIcon.textContent = s.theme === "dark" ? "☀️" : s.theme === "sepia" ? "🌙" : "📜";
+    }
+
+    document.documentElement.style.setProperty("--reader-font-size", `${s.fontSize}px`);
+    document.documentElement.style.setProperty("--reader-line-height", String(s.lineHeight));
+    document.documentElement.style.setProperty("--reader-max-width", String(s.maxWidth));
+    document.documentElement.style.setProperty(
+      "--reader-font-family",
+      s.fontStyle === "sans" ? SANS_FONT_STACK : SERIF_FONT_STACK
+    );
+
+    document.body.classList.toggle("blur-zh", Boolean(s.blurZh));
+    el.btnBlurZh?.classList.toggle("active", Boolean(s.blurZh));
+
+    el.readerWorkspace?.classList.toggle("tutor-collapsed", Boolean(s.tutorCollapsed));
+    el.btnToggleTutorPane?.classList.toggle("active", Boolean(s.tutorCollapsed));
+
+    if (el.typoFontSizeLabel) el.typoFontSizeLabel.textContent = `${s.fontSize}px`;
+    document.querySelectorAll("[data-theme-pick]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-theme-pick") === s.theme);
+    });
+    document.querySelectorAll("[data-lh-pick]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-lh-pick") === String(s.lineHeight));
+    });
+    document.querySelectorAll("[data-font-pick]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-font-pick") === s.fontStyle);
+    });
+    document.querySelectorAll("[data-width-pick]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-width-pick") === s.maxWidth);
+    });
+    return s;
+  }
+
+  function syncMediaSessionMetadata() {
+    if (!("mediaSession" in navigator) || !currentArticle) return;
+    try {
+      if (typeof MediaMetadata !== "undefined") {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: currentArticle.title || "AI Reading Companion",
+          artist: `${currentArticle.category || "Article"} · ${getLanguageMeta(currentArticle.lang).shortLabel}`,
+          album: currentArticle.issueTitle || "AI Reading Companion",
+          artwork: [{ src: "/favicon.ico", sizes: "64x64", type: "image/x-icon" }],
+        });
+      }
+      navigator.mediaSession.setActionHandler("play", () => {
+        if (!isPlayingArticle) playSentenceAt(currentSentenceIdx, true);
+      });
+      navigator.mediaSession.setActionHandler("pause", () => {
+        if (isPlayingArticle) stopAllPlayback();
+      });
+      navigator.mediaSession.setActionHandler("previoustrack", () => el.btnPrevSent?.click());
+      navigator.mediaSession.setActionHandler("nexttrack", () => el.btnNextSent?.click());
+    } catch {
+      // Ignore unsupported MediaSession action handlers
+    }
+  }
+
+  // Round 2 P0 #4: Blind-Listening & Sentence Dictation Trainer + Multi-Article Playlist Queue
+  function updatePlaylistQueueUI() {
+    if (el.playlistQueueChip && el.playlistQueueLabel) {
+      el.playlistQueueChip.classList.toggle("hidden", playlistQueue.length === 0);
+      el.playlistQueueLabel.textContent = `📻 队列 ${playlistQueue.length} 篇`;
+    }
+  }
+
+  function toggleArticleInPlaylist(articleId) {
+    if (!articleId) return;
+    const pos = playlistQueue.indexOf(articleId);
+    if (pos >= 0) {
+      playlistQueue.splice(pos, 1);
+      showToast("已从连播队列移除");
+    } else {
+      playlistQueue.push(articleId);
+      const art = articles.find((a) => a.id === articleId);
+      showToast(`📻 已加入连播队列（共 ${playlistQueue.length} 篇）：《${art?.title || ""}》`);
+    }
+    updatePlaylistQueueUI();
+    if (activeView === "shelf") renderArticleShelf();
+  }
+
+  function startPlaylistPlayback() {
+    if (playlistQueue.length === 0) {
+      showToast("连播队列为空，请先在卡片上点「＋队列」或点「📻 连播当前列表」");
+      return;
+    }
+    const firstId = playlistQueue[0];
+    selectArticle(firstId, true);
+    const resumeIdx =
+      currentArticle.studyStatus === "done" ? 0 : Math.max(0, currentArticle.lastSentenceIdx || 0);
+    playSentenceAt(resumeIdx, true);
+  }
+
+  function buildClozeDictationHtml(sentenceText) {
+    const words = String(sentenceText || "").split(/(\s+)/);
+    let contentIdx = 0;
+    return words
+      .map((part) => {
+        if (/^\s+$/.test(part) || !part) return escapeHtml(part);
+        const clean = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+        if (clean.length >= 4) {
+          contentIdx++;
+          if (contentIdx % 2 === 1) {
+            const lead = part.slice(0, part.indexOf(clean));
+            const trail = part.slice(part.indexOf(clean) + clean.length);
+            return `${escapeHtml(lead)}<span class="srs-cloze-blank">____</span>${escapeHtml(trail)}`;
+          }
+        }
+        return escapeHtml(part);
+      })
+      .join("");
+  }
+
+  function syncDictationPanelToSentence() {
+    if (!isDictationActive || !flatSentences.length) return;
+    el.articleContainer?.querySelectorAll(".ed-sent-body.dict-unmasked").forEach((n) => {
+      n.classList.remove("dict-unmasked");
+    });
+    const sent = flatSentences[currentSentenceIdx];
+    if (!sent) return;
+    if (el.dictationSentBadge) {
+      el.dictationSentBadge.textContent = `句 #${currentSentenceIdx + 1} / ${flatSentences.length}`;
+    }
+    if (el.dictationInput) el.dictationInput.value = "";
+    if (el.dictationDiffBox) {
+      el.dictationDiffBox.innerHTML = "";
+      el.dictationDiffBox.classList.add("hidden");
+    }
+    document.body.classList.toggle("dictation-blind", dictationMode === "full");
+    if (el.dictationClozePrompt) {
+      if (dictationMode === "cloze") {
+        el.dictationClozePrompt.innerHTML = buildClozeDictationHtml(sent.en);
+        el.dictationClozePrompt.classList.remove("hidden");
+      } else {
+        el.dictationClozePrompt.classList.add("hidden");
+      }
+    }
+  }
+
+  function toggleDictationTrainer(forceOpen = null) {
+    isDictationActive = typeof forceOpen === "boolean" ? forceOpen : !isDictationActive;
+    el.dictationPanel?.classList.toggle("hidden", !isDictationActive);
+    el.btnToggleDictation?.classList.toggle("active", isDictationActive);
+    if (!isDictationActive) {
+      document.body.classList.remove("dictation-blind");
+      return;
+    }
+    document.getElementById("readerPane")?.scrollTo({ top: 0, behavior: "smooth" });
+    syncDictationPanelToSentence();
+    el.dictationInput?.focus();
+  }
+
+  function tokenizeForDictationDiff(rawStr, isCjk) {
+    const str = String(rawStr || "").trim();
+    if (!str) return [];
+    if (isCjk) {
+      const out = [];
+      for (const ch of str) {
+        if (/[\p{L}\p{N}]/u.test(ch)) {
+          out.push({ raw: ch, norm: ch.toLowerCase() });
+        }
+      }
+      return out;
+    }
+    return str
+      .split(/\s+/)
+      .map((tok) => ({
+        raw: tok,
+        norm: tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").toLowerCase(),
+      }))
+      .filter((t) => t.norm.length > 0);
+  }
+
+  function checkCurrentDictation() {
+    const sent = flatSentences[currentSentenceIdx];
+    if (!sent || !el.dictationDiffBox) return;
+    const isCjk = getLanguageMeta(currentArticle?.lang).isCjk;
+    const targetToks = tokenizeForDictationDiff(sent.en, isCjk);
+    const userToks = tokenizeForDictationDiff(el.dictationInput?.value || "", isCjk);
+
+    if (userToks.length === 0) {
+      showToast("请先听音频并在输入框写下你听到的词句");
+      return;
+    }
+
+    // LCS dynamic programming alignment for word-level green/red diff
+    const n = targetToks.length;
+    const m = userToks.length;
+    const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        if (targetToks[i].norm === userToks[j].norm) {
+          dp[i][j] = 1 + dp[i + 1][j + 1];
+        } else {
+          dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+    }
+
+    const diffParts = [];
+    const missedWeakForms = [];
+    const weakSet = new Set(["a", "an", "the", "of", "to", "in", "for", "on", "at", "and", "or", "as", "by"]);
+    let i = 0;
+    let j = 0;
+    let matchedCount = 0;
+    while (i < n && j < m) {
+      if (targetToks[i].norm === userToks[j].norm) {
+        matchedCount++;
+        diffParts.push(`<span class="dict-word-ok">${escapeHtml(targetToks[i].raw)}</span>`);
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        if (weakSet.has(targetToks[i].norm)) missedWeakForms.push(targetToks[i].norm);
+        diffParts.push(`<span class="dict-word-miss" title="漏听或拼写差异">${escapeHtml(targetToks[i].raw)}</span>`);
+        i++;
+      } else {
+        diffParts.push(`<span class="dict-word-extra" title="多输入的词">${escapeHtml(userToks[j].raw)}</span>`);
+        j++;
+      }
+    }
+    while (i < n) {
+      if (weakSet.has(targetToks[i].norm)) missedWeakForms.push(targetToks[i].norm);
+      diffParts.push(`<span class="dict-word-miss" title="漏听或拼写差异">${escapeHtml(targetToks[i].raw)}</span>`);
+      i++;
+    }
+    while (j < m) {
+      diffParts.push(`<span class="dict-word-extra" title="多输入的词">${escapeHtml(userToks[j].raw)}</span>`);
+      j++;
+    }
+
+    const accPct = Math.round((matchedCount / Math.max(1, n)) * 100);
+    const sep = isCjk ? "" : " ";
+    const weakHint =
+      missedWeakForms.length > 0
+        ? `<div class="muted-small" style="margin-top:5px;">💡 精听提示：注意功能词 <strong>${escapeHtml(
+            Array.from(new Set(missedWeakForms)).join(", ")
+          )}</strong> 在自然语流中的弱读与连读现象。</div>`
+        : "";
+
+    el.dictationDiffBox.innerHTML = `
+      <div class="shadow-score-row">
+        <span>🎯 听写准确度：<strong>${accPct}%</strong>（命中 ${matchedCount}/${n}）</span>
+        <span class="muted-small">绿色=正确 · 红底=漏听/拼错 · 删除线=多写</span>
+      </div>
+      <div>${diffParts.join(sep)}</div>
+      ${weakHint}
+    `;
+    el.dictationDiffBox.classList.remove("hidden");
+
+    const activeBody = el.articleContainer?.querySelector(
+      `.ed-sentence[data-sent-idx="${currentSentenceIdx}"] .ed-sent-body`
+    );
+    activeBody?.classList.add("dict-unmasked");
+  }
+
   // Event Bindings
   function bindEvents() {
     // Top View Navigation & Dedicated Shelf Events
@@ -3962,6 +4806,26 @@
         if (el.shelfIssueSelect) el.shelfIssueSelect.value = "ALL";
         if (el.shelfStatusSelect) el.shelfStatusSelect.value = "ALL";
         renderArticleShelf();
+      });
+    }
+    if (el.btnStartFilteredRadio) {
+      el.btnStartFilteredRadio.addEventListener("click", () => {
+        if (!lastFilteredArticleIds.length) return showToast("当前列表没有可连播的文章");
+        playlistQueue = lastFilteredArticleIds.slice(0, 25);
+        updatePlaylistQueueUI();
+        showToast(`📻 已将当前列表 ${playlistQueue.length} 篇文章载入连续听读队列！`);
+        startPlaylistPlayback();
+      });
+    }
+    if (el.btnPlayQueueNow) {
+      el.btnPlayQueueNow.addEventListener("click", startPlaylistPlayback);
+    }
+    if (el.btnClearQueue) {
+      el.btnClearQueue.addEventListener("click", () => {
+        playlistQueue = [];
+        updatePlaylistQueueUI();
+        renderArticleShelf();
+        showToast("已清空连播队列");
       });
     }
     if (el.btnAiRateInModal) {
@@ -4088,9 +4952,136 @@
       el.btnToggleZh.classList.toggle("active", active);
     });
 
-    if (el.btnTogglePdfOrigin) {
-      el.btnTogglePdfOrigin.addEventListener("click", openOriginalPdfViewer);
+    if (el.btnBlurZh) {
+      el.btnBlurZh.addEventListener("click", () => {
+        const cur = getTypographySettings();
+        const nextBlur = !cur.blurZh;
+        if (nextBlur && !document.body.classList.contains("show-bilingual")) {
+          document.body.classList.add("show-bilingual");
+          el.btnToggleZh.classList.add("active");
+        }
+        applyTypographySettings({ blurZh: nextBlur });
+        showToast(
+          nextBlur
+            ? "👁️ 已开启译文防依赖遮罩（鼠标悬停或按住 Alt 键显影）"
+            : "已关闭译文毛玻璃遮罩"
+        );
+      });
     }
+
+    if (el.btnToggleDictation) {
+      el.btnToggleDictation.addEventListener("click", () => toggleDictationTrainer());
+    }
+    document.querySelectorAll("[data-dict-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dictationMode = btn.getAttribute("data-dict-mode") === "cloze" ? "cloze" : "full";
+        document.querySelectorAll("[data-dict-mode]").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-dict-mode") === dictationMode);
+        });
+        syncDictationPanelToSentence();
+      });
+    });
+    el.btnDictPlay?.addEventListener("click", () => playSentenceAt(currentSentenceIdx, false));
+    el.btnDictSlow?.addEventListener("click", () => {
+      const prevSpeed = el.selectSpeed.value;
+      el.selectSpeed.value = "0.8";
+      playSentenceAt(currentSentenceIdx, false).finally(() => {
+        el.selectSpeed.value = prevSpeed;
+      });
+    });
+    el.btnDictPeek?.addEventListener("click", () => {
+      const activeBody = el.articleContainer?.querySelector(
+        `.ed-sentence[data-sent-idx="${currentSentenceIdx}"] .ed-sent-body`
+      );
+      activeBody?.classList.toggle("dict-unmasked");
+    });
+    el.btnDictNext?.addEventListener("click", () => {
+      const next = Math.min(flatSentences.length - 1, currentSentenceIdx + 1);
+      updateAnchorSentenceUI(next, true);
+      playSentenceAt(next, false);
+    });
+    el.btnDictClose?.addEventListener("click", () => toggleDictationTrainer(false));
+    el.btnDictCheck?.addEventListener("click", checkCurrentDictation);
+    el.dictationInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        checkCurrentDictation();
+      }
+    });
+
+    if (el.btnTypographyPopover) {
+      el.btnTypographyPopover.addEventListener("click", () => {
+        el.typographyPopover?.classList.toggle("hidden");
+      });
+    }
+    document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTypographySettings({ theme: btn.getAttribute("data-theme-pick") });
+      });
+    });
+    el.btnFontSmaller?.addEventListener("click", () => {
+      const cur = getTypographySettings();
+      applyTypographySettings({ fontSize: cur.fontSize - 1 });
+    });
+    el.btnFontLarger?.addEventListener("click", () => {
+      const cur = getTypographySettings();
+      applyTypographySettings({ fontSize: cur.fontSize + 1 });
+    });
+    document.querySelectorAll("[data-lh-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTypographySettings({ lineHeight: btn.getAttribute("data-lh-pick") });
+      });
+    });
+    document.querySelectorAll("[data-font-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTypographySettings({ fontStyle: btn.getAttribute("data-font-pick") });
+      });
+    });
+    document.querySelectorAll("[data-width-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTypographySettings({ maxWidth: btn.getAttribute("data-width-pick") });
+      });
+    });
+    if (el.btnToggleTutorPane) {
+      el.btnToggleTutorPane.addEventListener("click", () => {
+        const cur = getTypographySettings();
+        const nextCollapsed = !cur.tutorCollapsed;
+        applyTypographySettings({ tutorCollapsed: nextCollapsed });
+        showToast(nextCollapsed ? "🧘 已开启沉浸专注模式（折叠外教栏）" : "已展开右侧随身外教栏");
+      });
+    }
+
+    if (el.btnTogglePdfOrigin) {
+      el.btnTogglePdfOrigin.addEventListener("click", () => togglePdfSplitDrawer());
+    }
+    el.btnPdfSplitPrev?.addEventListener("click", () => {
+      originPdfCurrentPage = Math.max(1, originPdfCurrentPage - 1);
+      renderPdfSplitPage();
+    });
+    el.btnPdfSplitNext?.addEventListener("click", () => {
+      if (!originPdfActiveDoc) return;
+      originPdfCurrentPage = Math.min(originPdfActiveDoc.numPages, originPdfCurrentPage + 1);
+      renderPdfSplitPage();
+    });
+    el.btnPdfSplitZoomOut?.addEventListener("click", () => {
+      pdfSplitZoom = Math.max(0.65, Math.round((pdfSplitZoom - 0.15) * 100) / 100);
+      renderPdfSplitPage();
+    });
+    el.btnPdfSplitZoomIn?.addEventListener("click", () => {
+      pdfSplitZoom = Math.min(2.2, Math.round((pdfSplitZoom + 0.15) * 100) / 100);
+      renderPdfSplitPage();
+    });
+    el.btnPdfSplitExpand?.addEventListener("click", () => openOriginalPdfViewer(true));
+    el.btnPdfSplitClose?.addEventListener("click", () => togglePdfSplitDrawer(false));
+    el.btnPdfModalToSplit?.addEventListener("click", async () => {
+      closeModal("pdfOriginModal");
+      isPdfSplitOpen = true;
+      el.pdfSplitPane?.classList.remove("hidden");
+      el.readerWorkspace?.classList.add("pdf-split-open");
+      updatePdfOriginButtonVisibility();
+      if (el.pdfSplitFileName && currentArticle) el.pdfSplitFileName.textContent = currentArticle.sourceFile;
+      await renderPdfSplitPage();
+    });
     if (el.btnPdfOriginPrev) {
       el.btnPdfOriginPrev.addEventListener("click", () => {
         originPdfCurrentPage = Math.max(1, originPdfCurrentPage - 1);
@@ -4139,6 +5130,53 @@
         if (activePopoverVocabWord) speakSnippet(activePopoverVocabWord, false);
       });
     }
+    if (el.btnVocabPopKnown) {
+      el.btnVocabPopKnown.addEventListener("click", () => {
+        const item = vocabList[activePopoverVocabIdx];
+        if (!item) return;
+        const currentlyKnown = Boolean(item.known || (item.srsLevel || 0) >= 5);
+        item.known = !currentlyKnown;
+        item.srsLevel = item.known ? 5 : 0;
+        saveVocabToDisk();
+        updateSrsDueBadge();
+        refreshSentenceVocabHighlights();
+        hideVocabHitPopover();
+        showToast(
+          item.known
+            ? `✓ 已将「${item.word}」标为已熟知（正文中自动淡化底色）`
+            : `↺ 已恢复「${item.word}」的重点生词高亮`
+        );
+      });
+    }
+
+    el.btnQwClose?.addEventListener("click", hideQuickWordPopover);
+    el.btnQwSpeak?.addEventListener("click", () => {
+      if (activeQuickWordData?.word) speakSnippet(activeQuickWordData.word, false);
+    });
+    el.btnQwSave?.addEventListener("click", () => {
+      if (!activeQuickWordData?.word) return;
+      addVocabEntry({
+        word: activeQuickWordData.word,
+        lemma: activeQuickWordData.lemma || "",
+        phonetic: activeQuickWordData.phonetic || "",
+        meaning_zh: activeQuickWordData.meaning_zh || "",
+        source_sentence: activeQuickWordData.sentence || flatSentences[currentSentenceIdx]?.en || "",
+        article_title: currentArticle?.title || "",
+      });
+      hideQuickWordPopover();
+    });
+    el.btnQwAskTutor?.addEventListener("click", () => {
+      if (!activeQuickWordData?.word) return;
+      const w = activeQuickWordData.word;
+      hideQuickWordPopover();
+      if (getTypographySettings().tutorCollapsed) {
+        applyTypographySettings({ tutorCollapsed: false });
+      }
+      submitTutorQuestion({
+        questionText: `请结合当前句子深入讲解 "${w}" 的词源/本义与引申义、语法搭配以及 2 个地道外刊仿写例句。`,
+        mode: "vocab",
+      });
+    });
 
     el.btnPlayAnchor.addEventListener("click", () => {
       playSentenceAt(currentSentenceIdx, false);
@@ -4213,31 +5251,77 @@
       playSentenceAt(currentSentenceIdx, true);
     });
 
-    // Global Keyboard Shortcuts
+    // Global Keyboard Shortcuts & Hold-Alt Translation Peek
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Alt") {
+        document.body.classList.add("alt-peeking");
+      }
       if (e.altKey && (e.key === "v" || e.key === "V")) {
         e.preventDefault();
         toggleVoiceInterruption();
         return;
       }
-      const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (!document.querySelector(".modal-backdrop:not(.hidden)")) {
-        if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          el.btnPrevSent.click();
-        } else if (e.key === "ArrowRight") {
-          e.preventDefault();
-          el.btnNextSent.click();
-        }
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || activeEl?.isContentEditable) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+      if (activeView !== "reader") return;
+
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        el.btnPrevSent.click();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        el.btnNextSent.click();
+      } else if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        el.btnPlayPause.click();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        playSentenceAt(currentSentenceIdx, false);
+      } else if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        el.btnToggleZh.click();
+      } else if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        el.btnBlurZh?.click();
+      } else if (e.key === "d" || e.key === "D") {
+        e.preventDefault();
+        toggleDictationTrainer();
+      } else if (e.key === "s" || e.key === "S") {
+        e.preventDefault();
+        el.btnToggleShadowing?.click();
+      } else if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        el.btnToggleTutorPane?.click();
+      } else if (e.key === "1") {
+        e.preventDefault();
+        toggleSentenceHighlightColor(currentSentenceIdx, "yellow");
+      } else if (e.key === "2") {
+        e.preventDefault();
+        toggleSentenceHighlightColor(currentSentenceIdx, "green");
+      } else if (e.key === "3") {
+        e.preventDefault();
+        toggleSentenceHighlightColor(currentSentenceIdx, "red");
       }
     });
+    document.addEventListener("keyup", (e) => {
+      if (e.key === "Alt") {
+        document.body.classList.remove("alt-peeking");
+      }
+    });
+    window.addEventListener("blur", () => {
+      document.body.classList.remove("alt-peeking");
+    });
 
-    // Theme Toggle
+    // Topbar 3-Way Theme Cycle (Light Paper -> Warm Sepia -> Dark -> Light Paper)
     el.btnThemeToggle.addEventListener("click", () => {
-      const isDark = document.body.classList.toggle("dark-mode");
-      el.themeIcon.textContent = isDark ? "☀️" : "🌙";
-      localStorage.setItem("econ_dark_mode", isDark ? "1" : "0");
+      const cur = getTypographySettings().theme;
+      const next = cur === "light" ? "sepia" : cur === "sepia" ? "dark" : "light";
+      applyTypographySettings({ theme: next });
+      const label = next === "sepia" ? "📜 暖羊皮纸护眼主题" : next === "dark" ? "🌙 暗夜专注主题" : "☀️ 纸质亮色主题";
+      showToast(`已切换至：${label}`);
     });
 
     // Modal Open / Close
@@ -4255,6 +5339,9 @@
     if (el.btnOpenExternalBanner) {
       el.btnOpenExternalBanner.addEventListener("click", openInSystemBrowser);
     }
+    document.getElementById("btnClosePreviewBanner")?.addEventListener("click", () => {
+      el.idePreviewBanner?.classList.add("hidden");
+    });
     el.btnSettings.addEventListener("click", () => {
       populateSettingsForm();
       openModal("settingsModal");
@@ -4648,10 +5735,7 @@
   // Bootstrap Application
   async function init() {
     initClientPresenceHeartbeat();
-    if (localStorage.getItem("econ_dark_mode") === "1") {
-      document.body.classList.add("dark-mode");
-      el.themeIcon.textContent = "☀️";
-    }
+    applyTypographySettings();
 
     if (navigator.webdriver === true && el.idePreviewBanner) {
       el.idePreviewBanner.classList.remove("hidden");

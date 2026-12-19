@@ -984,6 +984,41 @@ Output JSON Schema:
 """
         return prompt_text, conv_title, temp_dir, question_text, None
 
+    if task_type == "lookup_word":
+        target_word = str(job_req.get("word") or "").strip()
+        context_sent = str(job_req.get("sentence") or "").strip()
+        art_lang = str(job_req.get("lang") or "en-GB").strip() or "en-GB"
+        if not target_word:
+            return None, None, None, None, ("Missing word for lookup_word", 400)
+        conv_title = f"AI Reader Word Card · {target_word}"
+        prompt_text = f"""{guardrail} Do NOT call any tools at all.
+
+You are an instant multilingual contextual dictionary (source language: {art_lang}).
+Explain the target word or phrase strictly according to its exact role in the context sentence below:
+
+Target word/phrase: "{target_word}"
+Context sentence ({art_lang}): "{context_sent}"
+
+Return concise, high-signal fields:
+1. "word": exact target word/phrase
+2. "lemma": dictionary base/lemma form (e.g. singular noun or infinitive verb, such as "vulnerability" for "vulnerabilities", "run" for "running")
+3. "phonetic": IPA, kana/furigana, romanization, or pinyin as appropriate for {art_lang}
+4. "pos": brief part of speech (e.g. "n.", "v.", "adj.", "adv.", "phrase")
+5. "meaning_zh": crisp Chinese meaning in THIS exact context (<= 36 chars)
+6. "nuance_zh": 1-sentence Chinese note on collocation, register, or literal vs figurative nuance (<= 65 chars)
+
+Output JSON Schema:
+{{
+  "word": "string",
+  "lemma": "string",
+  "phonetic": "string",
+  "pos": "string",
+  "meaning_zh": "string",
+  "nuance_zh": "string"
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
     return None, None, None, None, ("Unsupported taskType", 400)
 
 
@@ -1667,12 +1702,30 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 def main():
     global AUTO_SHUTDOWN, IDLE_GRACE_SECONDS, SERVER_PORT, HTTP_SERVER
+    global PDFS_DIR, DATA_DIR, ARTICLES_DIR, AUDIO_DIR, TMP_JOBS_DIR, VOCAB_FILE, PID_FILE
     parser = argparse.ArgumentParser(description="AI Reading Companion macOS/POSIX Server")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open-browser", action="store_true")
     parser.add_argument("--auto-shutdown", action="store_true")
     parser.add_argument("--idle-grace-seconds", type=int, default=6)
+    parser.add_argument("--data-dir", type=str, default="")
+    parser.add_argument("--pdfs-dir", type=str, default="")
     args = parser.parse_args()
+
+    if args.pdfs_dir.strip():
+        PDFS_DIR = Path(args.pdfs_dir).expanduser().resolve()
+        PDFS_DIR.mkdir(parents=True, exist_ok=True)
+    if args.data_dir.strip():
+        DATA_DIR = Path(args.data_dir).expanduser().resolve()
+        ARTICLES_DIR = DATA_DIR / "articles"
+        AUDIO_DIR = DATA_DIR / "audio"
+        TMP_JOBS_DIR = DATA_DIR / "tmp_jobs"
+        VOCAB_FILE = DATA_DIR / "vocab.json"
+        PID_FILE = DATA_DIR / "server.pid"
+        for _d in (DATA_DIR, ARTICLES_DIR, AUDIO_DIR, TMP_JOBS_DIR):
+            _d.mkdir(parents=True, exist_ok=True)
+        if not VOCAB_FILE.exists():
+            VOCAB_FILE.write_text("[]", encoding="utf-8")
 
     SERVER_PORT = args.port
     AUTO_SHUTDOWN = args.auto_shutdown

@@ -14,6 +14,24 @@
   --sent-active-border: #e3120b;
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-lg: 0 12px 34px rgba(0, 0, 0, 0.16);
+  --reader-font-size: 19px;
+  --reader-line-height: 1.82;
+  --reader-max-width: 760px;
+  --reader-font-family: Georgia, "Source Serif 4", "Noto Serif CJK JP", "Noto Serif CJK SC", "Yu Mincho", "Hiragino Mincho ProN", "Songti SC", "SimSun", "Times New Roman", serif;
+}
+
+body.sepia-mode {
+  --bg-app: #ebe1ce;
+  --bg-paper: #f6efe0;
+  --bg-panel: #fbf6eb;
+  --bg-subtle: #e9dec9;
+  --text-main: #2b2118;
+  --text-secondary: #5a4938;
+  --text-muted: #826f5b;
+  --border-color: #d8cbb3;
+  --sent-hover: rgba(185, 14, 8, 0.07);
+  --sent-active-bg: #f3db99;
+  --sent-active-border: #c81e17;
 }
 
 body.dark-mode {
@@ -271,6 +289,7 @@ html, body {
 .player-controls, .player-options {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
 }
 
@@ -286,6 +305,8 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .play-btn:hover {
   background: var(--econ-red-dark);
@@ -300,6 +321,7 @@ html, body {
   height: 32px;
   cursor: pointer;
   font-size: 13px;
+  flex-shrink: 0;
 }
 .icon-btn:hover {
   border-color: var(--text-muted);
@@ -314,6 +336,8 @@ html, body {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .chip-toggle.active {
   background: rgba(227, 18, 11, 0.13);
@@ -327,6 +351,11 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#selectTtsEngine {
+  max-width: 158px;
 }
 .speed-label select {
   background: var(--bg-subtle);
@@ -348,7 +377,7 @@ html, body {
 
 /* Editorial Typography */
 .editorial-article {
-  max-width: 760px;
+  max-width: var(--reader-max-width);
   width: 100%;
   margin: 0 auto;
   padding: 34px 36px 80px;
@@ -412,9 +441,9 @@ html, body {
 
 .ed-paragraph {
   margin-bottom: 22px;
-  font-family: Georgia, "Source Serif 4", "Noto Serif CJK JP", "Noto Serif CJK SC", "Yu Mincho", "Hiragino Mincho ProN", "Songti SC", "SimSun", "Times New Roman", serif;
-  font-size: 19px;
-  line-height: 1.82;
+  font-family: var(--reader-font-family);
+  font-size: var(--reader-font-size);
+  line-height: var(--reader-line-height);
 }
 
 .ed-sentence {
@@ -2335,4 +2364,419 @@ body.dark-mode .ed-sentence.hl-red {
   display: flex;
   gap: 4px;
   flex-shrink: 0;
+}
+
+/* Round 2 P0 #1: Quick Contextual Word Card, 4-Tier SRS Fading & Coverage Badge */
+.ed-vocab-hit.srs-tier-1 {
+  background: rgba(245, 158, 11, 0.24);
+  border-bottom: 1.5px dashed #d97706;
+}
+.ed-vocab-hit.srs-tier-2 {
+  background: rgba(245, 158, 11, 0.11);
+  border-bottom: 1.5px dotted #d97706;
+}
+.ed-vocab-hit.srs-tier-3 {
+  background: transparent;
+  border-bottom: 1.5px dotted #16a34a;
+}
+.ed-vocab-hit.srs-tier-4 {
+  background: transparent;
+  border-bottom: 1px dotted rgba(118, 118, 118, 0.35);
+}
+body.dark-mode .ed-vocab-hit.srs-tier-1 {
+  background: rgba(251, 191, 36, 0.24);
+  border-bottom-color: #fbbf24;
+}
+body.dark-mode .ed-vocab-hit.srs-tier-2 {
+  background: rgba(251, 191, 36, 0.11);
+  border-bottom-color: #fbbf24;
+}
+.vocab-pop-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.badge-coverage {
+  background: rgba(37, 99, 235, 0.11);
+  color: #1d4ed8;
+  font-weight: 700;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+body.dark-mode .badge-coverage {
+  background: rgba(96, 165, 250, 0.18);
+  color: #93c5fd;
+}
+
+.quick-word-popover {
+  position: fixed;
+  z-index: 90;
+  width: 330px;
+  max-width: calc(100vw - 24px);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border: 1.5px solid var(--econ-red);
+  border-radius: 11px;
+  padding: 12px 14px;
+  box-shadow: var(--shadow-lg);
+  font-size: 12.5px;
+}
+.qw-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.qw-word-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.qw-word {
+  font-family: Georgia, serif;
+  font-size: 17px;
+  color: var(--econ-red);
+}
+.qw-phonetic {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.qw-pos {
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.qw-lemma {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+.qw-meaning {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.48;
+  margin-bottom: 5px;
+}
+.qw-nuance {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  margin-bottom: 9px;
+}
+.qw-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-color);
+}
+
+/* Round 2 P0 #2: Side-by-Side Original PDF Companion Split-Screen Drawer */
+.workspace.workspace-reader.pdf-split-open {
+  grid-template-columns: minmax(340px, 42%) 1fr 390px;
+}
+.workspace.workspace-reader.tutor-collapsed {
+  grid-template-columns: 1fr;
+}
+.workspace.workspace-reader.tutor-collapsed .tutor-pane {
+  display: none;
+}
+.workspace.workspace-reader.pdf-split-open.tutor-collapsed {
+  grid-template-columns: minmax(380px, 47%) 1fr;
+}
+.pdf-split-pane {
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pdf-split-header {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--bg-panel);
+}
+.pdf-split-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  min-width: 0;
+}
+.pdf-split-title-wrap span {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pdf-split-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.pdf-split-stage {
+  flex: 1;
+  overflow: auto;
+  background: var(--bg-subtle);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+#pdfSplitCanvas {
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+  border-radius: 4px;
+  max-width: 100%;
+  height: auto;
+}
+
+/* Round 2 P0 #3: Blur-to-Peek Translation Mask & Typography Studio */
+body.blur-zh .ed-zh-block {
+  filter: blur(5.5px);
+  user-select: none;
+  cursor: pointer;
+  transition: filter 0.16s ease;
+}
+body.blur-zh .ed-zh-block:hover,
+body.blur-zh.alt-peeking .ed-zh-block,
+body.blur-zh .ed-zh-block.peek-revealed {
+  filter: none;
+  user-select: text;
+}
+
+.typography-popover {
+  position: fixed;
+  z-index: 88;
+  top: 108px;
+  right: 26px;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  font-size: 12.5px;
+}
+.typo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.typo-label {
+  font-weight: 700;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.typo-seg {
+  display: inline-flex;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+.typo-seg button {
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-radius: 5px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.typo-seg button.active {
+  background: var(--bg-panel);
+  color: var(--econ-red);
+  box-shadow: var(--shadow-sm);
+}
+.typo-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+}
+.typo-shortcuts-box {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+.typo-shortcuts-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 7px;
+}
+.typo-shortcuts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.typo-shortcuts-grid kbd {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-main);
+}
+
+/* Round 2 P0 #4: Blind-Listening & Dictation Trainer + Playlist Queue */
+body.dictation-blind .ed-sentence.active .ed-sent-body:not(.dict-unmasked) {
+  filter: blur(7px);
+  user-select: none;
+  transition: filter 0.16s ease;
+}
+.dictation-panel {
+  background: var(--bg-panel);
+  border-bottom: 2px solid var(--econ-red);
+  padding: 12px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  box-shadow: var(--shadow-sm);
+}
+.dictation-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dictation-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.dictation-mode-pills {
+  display: inline-flex;
+  gap: 4px;
+}
+.dictation-mode-pills .btn-mini.active {
+  border-color: var(--econ-red);
+  color: var(--econ-red);
+  background: rgba(227, 18, 11, 0.08);
+  font-weight: 700;
+}
+.dictation-ctrl-btns {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dictation-cloze-prompt {
+  font-family: Georgia, serif;
+  font-size: 16px;
+  line-height: 1.6;
+  background: var(--bg-subtle);
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-color);
+}
+.dictation-input-row {
+  display: flex;
+  gap: 8px;
+}
+.dictation-input-row input {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-size: 14px;
+  font-family: Georgia, serif;
+}
+.dictation-input-row input:focus {
+  outline: none;
+  border-color: var(--econ-red);
+  background: var(--bg-panel);
+}
+.dictation-diff-box {
+  background: var(--bg-subtle);
+  border-radius: 7px;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  border: 1px solid var(--border-color);
+}
+.dict-word-ok {
+  color: #15803d;
+  font-weight: 700;
+}
+body.dark-mode .dict-word-ok {
+  color: #86efac;
+}
+.dict-word-miss {
+  background: rgba(220, 38, 38, 0.16);
+  color: #b91c1c;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border-bottom: 2px solid #dc2626;
+}
+body.dark-mode .dict-word-miss {
+  color: #fca5a5;
+}
+.dict-word-extra {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  margin-right: 3px;
+}
+
+.shelf-stats-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.playlist-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(227, 18, 11, 0.1);
+  color: var(--econ-red);
+  border: 1px solid var(--econ-red);
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.btn-mini.in-queue {
+  border-color: var(--econ-red);
+  color: var(--econ-red);
+  background: rgba(227, 18, 11, 0.1);
+  font-weight: 700;
 }

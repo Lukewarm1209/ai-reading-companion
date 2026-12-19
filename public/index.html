@@ -49,6 +49,7 @@
   <div id="idePreviewBanner" class="preview-banner hidden">
     <span>🔇 <strong>当前处于 IDE 静音预览窗</strong>（仅显示画面、无扬声器声音与麦克风）。请切换到系统 <strong>Chrome / Edge 浏览器</strong> 收听朗读与语音提问：</span>
     <button id="btnOpenExternalBanner" class="btn btn-primary btn-sm">🌐 一键在系统浏览器打开</button>
+    <button type="button" id="btnClosePreviewBanner" class="btn-clear-sel" title="隐藏此提示条">×</button>
   </div>
 
   <!-- Background Auto-Import PDF Progress Banner -->
@@ -155,15 +156,47 @@
 
       <div class="shelf-stats-bar">
         <div id="shelfStatsSummary" class="shelf-stats-text">正在加载文章书架…</div>
-        <button id="btnResetFilters" class="btn-link hidden">重置全部筛选条件</button>
+        <div class="shelf-stats-actions">
+          <button type="button" id="btnStartFilteredRadio" class="btn btn-outline btn-sm" title="按当前书架列表顺序连续语音播报多篇文章">📻 连播当前列表</button>
+          <span id="playlistQueueChip" class="playlist-queue-chip hidden">
+            <span id="playlistQueueLabel">📻 队列 0 篇</span>
+            <button type="button" id="btnPlayQueueNow" class="btn-mini">▶ 开播</button>
+            <button type="button" id="btnClearQueue" class="btn-mini" title="清空连播队列">×</button>
+          </span>
+          <button id="btnResetFilters" class="btn-link hidden">重置全部筛选条件</button>
+        </div>
       </div>
 
       <div id="shelfCardsContainer" class="shelf-cards-scroll"></div>
     </section>
   </div>
 
-  <!-- Page 2: Spacious 2-Column Reader & Tutor Workspace -->
+  <!-- Page 2: Spacious Reader, Optional Left PDF Split-Screen & Right Tutor Workspace -->
   <div id="readerWorkspace" class="workspace workspace-reader hidden">
+    <!-- Docked Side-by-Side Original PDF Page & Chart Companion Pane -->
+    <aside id="pdfSplitPane" class="pdf-split-pane hidden">
+      <div class="pdf-split-header">
+        <div class="pdf-split-title-wrap">
+          <strong>📄 原刊版面</strong>
+          <span id="pdfSplitFileName" class="muted-small"></span>
+        </div>
+        <div class="pdf-split-controls">
+          <button type="button" id="btnPdfSplitPrev" class="icon-btn" title="上一页">◀</button>
+          <span id="pdfSplitPageLabel" class="pdf-origin-page-label">1 / 1</span>
+          <button type="button" id="btnPdfSplitNext" class="icon-btn" title="下一页">▶</button>
+          <button type="button" id="btnPdfSplitZoomOut" class="icon-btn" title="缩小">−</button>
+          <span id="pdfSplitZoomLabel" class="muted-small">105%</span>
+          <button type="button" id="btnPdfSplitZoomIn" class="icon-btn" title="放大">＋</button>
+          <button type="button" id="btnPdfSplitExpand" class="btn-mini" title="切换为大尺寸弹窗浏览">⛶ 弹窗</button>
+          <button type="button" id="btnPdfSplitClose" class="icon-btn" title="关闭原刊并排分屏">×</button>
+        </div>
+      </div>
+      <div class="pdf-split-stage">
+        <div id="pdfSplitLoading" class="muted-small">正在加载原刊 PDF 页面…</div>
+        <canvas id="pdfSplitCanvas"></canvas>
+      </div>
+    </aside>
+
     <!-- Center Reader Stage -->
     <main class="reader-pane" id="readerPane">
       <!-- Sticky Audio Player Bar -->
@@ -171,21 +204,30 @@
         <div class="player-controls">
           <button id="btnBackToShelf" class="btn btn-outline btn-sm" title="返回文章书架管理中心">← 返回书架</button>
           <button id="btnPrevSent" class="icon-btn" title="上一句 (←)">⏮</button>
-          <button id="btnPlayPause" class="play-btn" title="连续朗读 / 暂停">
+          <button id="btnPlayPause" class="play-btn" title="连续朗读 / 暂停 (快捷键 Space)">
             <span id="playBtnIcon">▶</span>
             <span id="playBtnLabel">朗读全文</span>
           </button>
           <button id="btnNextSent" class="icon-btn" title="下一句 (→)">⏭</button>
           <button id="btnLoopSent" class="chip-toggle" title="单句循环跟读 (Shadowing)">🔁 单句跟读</button>
+          <label class="speed-label" title="每读完一句自动留出静音间隔供你免动手开口复述">
+            <span>留白</span>
+            <select id="selectShadowGap">
+              <option value="0" selected>无留白</option>
+              <option value="auto_1">1.0x 句长</option>
+              <option value="auto_1_3">1.3x 句长</option>
+              <option value="fixed_3">3秒留白</option>
+            </select>
+          </label>
         </div>
 
         <div class="player-options">
           <label class="speed-label" title="选择朗读引擎（推荐免Key无限多语种朗读，或在Gemini超额时自动平滑切换）">
             <span>语音</span>
             <select id="selectTtsEngine">
-              <option value="browser" selected>免Key多语种自然朗读 (推荐Edge)</option>
-              <option value="auto">智能 (Gemini按段 / 超额免Key多语种)</option>
-              <option value="gemini">仅用 Gemini TTS (多语种按段)</option>
+              <option value="browser" selected>免Key多语种朗读 (Edge)</option>
+              <option value="auto">智能 (Gemini / 免Key回退)</option>
+              <option value="gemini">仅用 Gemini 原生 TTS</option>
             </select>
           </label>
           <label class="speed-label" id="browserVoiceWrap" title="为当前文章语种选择专属浏览器声线（按语种自动记忆）">
@@ -204,16 +246,52 @@
               <option value="1.3">1.3x 泛听</option>
             </select>
           </label>
-          <button id="btnToggleZh" class="chip-toggle" title="显示或隐藏逐句中文译文">译 双语对照</button>
-          <button id="btnTogglePdfOrigin" class="chip-toggle hidden" title="对照查看原刊 PDF 页面、插图与数据图表">📄 原刊版面</button>
+          <button id="btnToggleZh" class="chip-toggle" title="显示或隐藏逐句中文译文 (快捷键 B)">译 双语对照</button>
+          <button id="btnBlurZh" class="chip-toggle" title="毛玻璃遮罩中文防依赖，鼠标悬停或按住 Alt 显影 (快捷键 M)">👁️ 译文遮罩</button>
+          <button id="btnToggleDictation" class="chip-toggle" title="开启逐句盲听与听写纠错训练室 (快捷键 D)">🎧 精听听写</button>
+          <button id="btnTogglePdfOrigin" class="chip-toggle hidden" title="左侧并排分屏查看原刊 PDF 页面、插图与数据图表">📄 原刊分屏</button>
           <button id="btnPracticeModal" class="chip-toggle" title="阅读理解快测与核心词造句 AI 批改">🎯 读后巩固</button>
           <button id="btnExportArticleGuide" class="chip-toggle" title="导出本文完整双语精读讲义 (.md)">📤 导出讲义</button>
+          <button id="btnTypographyPopover" class="chip-toggle" title="字号、行距、暖羊皮纸主题与快捷键指南">Aa 排版</button>
+          <button id="btnToggleTutorPane" class="chip-toggle" title="折叠或展开右侧外教栏，进入沉浸宽屏阅读 (快捷键 F)">🧘 专注</button>
           <button id="btnToggleArticleDone" class="chip-toggle" title="标记本文已精读完成">✓ 标为已学</button>
           <button id="btnPrevArticle" class="icon-btn" title="切换上一篇文章">◀</button>
           <button id="btnNextArticle" class="icon-btn" title="切换下一篇文章">▶</button>
         </div>
 
         <div id="ttsStatusText" class="tts-status">点击任意句子或按「朗读全文」开始</div>
+      </div>
+
+      <!-- Blind-Listening & Sentence Dictation Trainer -->
+      <div id="dictationPanel" class="dictation-panel hidden">
+        <div class="dictation-top-row">
+          <div class="dictation-title-group">
+            <strong>🎧 逐句盲听与听写训练</strong>
+            <span id="dictationSentBadge" class="badge-cat">句 #1</span>
+            <div class="dictation-mode-pills">
+              <button type="button" class="btn-mini active" data-dict-mode="full">📝 整句盲听默写</button>
+              <button type="button" class="btn-mini" data-dict-mode="cloze">🧩 核心词挖空听写</button>
+            </div>
+          </div>
+          <div class="dictation-ctrl-btns">
+            <button type="button" id="btnDictPlay" class="btn btn-primary btn-sm">🔊 听本句</button>
+            <button type="button" id="btnDictSlow" class="btn btn-outline btn-sm">🐢 0.8x 慢听</button>
+            <button type="button" id="btnDictPeek" class="btn btn-outline btn-sm">👀 偷看原文</button>
+            <button type="button" id="btnDictNext" class="btn btn-outline btn-sm">下一句 ▶</button>
+            <button type="button" id="btnDictClose" class="btn-mini" title="退出精听听写模式">关闭 ×</button>
+          </div>
+        </div>
+        <div id="dictationClozePrompt" class="dictation-cloze-prompt hidden"></div>
+        <div class="dictation-input-row">
+          <input
+            type="text"
+            id="dictationInput"
+            placeholder="听音频在此输入你听到的原语句子（按 Enter 立即逐词比对纠错）…"
+            autocomplete="off"
+          />
+          <button type="button" id="btnDictCheck" class="btn btn-primary">✓ 核对听写</button>
+        </div>
+        <div id="dictationDiffBox" class="dictation-diff-box hidden"></div>
       </div>
 
       <!-- Article Editorial Content -->
@@ -305,6 +383,7 @@
 
   <!-- Floating Text Selection Toolbar -->
   <div id="selectionToolbar" class="selection-toolbar hidden">
+    <button data-sel-action="quickdict" title="弹出轻量级行内语境词卡（也可按住 Alt 单击任意单词）">📖 速查词卡</button>
     <button data-sel-action="grammar">🧩 问语法结构</button>
     <button data-sel-action="vocab">💡 问语境词义</button>
     <button data-sel-action="speak">🔊 发音</button>
@@ -324,6 +403,87 @@
     </div>
     <div id="vocabPopMeaning" class="vocab-pop-meaning"></div>
     <div id="vocabPopSource" class="vocab-pop-source"></div>
+    <div class="vocab-pop-footer">
+      <span id="vocabPopSrsBadge" class="badge-page">SRS Lv.0</span>
+      <button type="button" id="btnVocabPopKnown" class="btn-mini" title="标记为已熟知后在正文中自动隐去浓重底色">✓ 标为已熟知</button>
+    </div>
+  </div>
+
+  <!-- Floating Instant Contextual Word Card -->
+  <div id="quickWordPopover" class="quick-word-popover hidden">
+    <div class="qw-header">
+      <div class="qw-word-wrap">
+        <strong id="qwWord" class="qw-word"></strong>
+        <span id="qwPhonetic" class="qw-phonetic"></span>
+        <span id="qwPos" class="qw-pos"></span>
+      </div>
+      <button type="button" id="btnQwClose" class="btn-clear-sel" title="关闭词卡">×</button>
+    </div>
+    <div id="qwLemmaRow" class="qw-lemma hidden"></div>
+    <div id="qwMeaning" class="qw-meaning"></div>
+    <div id="qwNuance" class="qw-nuance"></div>
+    <div class="qw-actions">
+      <button type="button" id="btnQwSpeak" class="btn-mini">🔊 发音</button>
+      <button type="button" id="btnQwSave" class="btn-mini">⭐ 存生词本</button>
+      <button type="button" id="btnQwAskTutor" class="btn-mini">🎓 深入问外教 →</button>
+    </div>
+  </div>
+
+  <!-- Floating Typography, Sepia Theme, Focus & Shortcuts Popover -->
+  <div id="typographyPopover" class="typography-popover hidden">
+    <div class="typo-row">
+      <span class="typo-label">阅读主题</span>
+      <div class="typo-seg">
+        <button type="button" data-theme-pick="light" class="active">☀️ 纸质</button>
+        <button type="button" data-theme-pick="sepia">📜 羊皮纸</button>
+        <button type="button" data-theme-pick="dark">🌙 暗色</button>
+      </div>
+    </div>
+    <div class="typo-row">
+      <span class="typo-label">正文字号</span>
+      <div class="typo-stepper">
+        <button type="button" id="btnFontSmaller" class="btn-mini">A−</button>
+        <span id="typoFontSizeLabel">19px</span>
+        <button type="button" id="btnFontLarger" class="btn-mini">A＋</button>
+      </div>
+    </div>
+    <div class="typo-row">
+      <span class="typo-label">行距松紧</span>
+      <div class="typo-seg">
+        <button type="button" data-lh-pick="1.6">紧凑</button>
+        <button type="button" data-lh-pick="1.82" class="active">舒适</button>
+        <button type="button" data-lh-pick="2.08">宽松</button>
+      </div>
+    </div>
+    <div class="typo-row">
+      <span class="typo-label">字体风格</span>
+      <div class="typo-seg">
+        <button type="button" data-font-pick="serif" class="active">刊物衬线</button>
+        <button type="button" data-font-pick="sans">现代黑体</button>
+      </div>
+    </div>
+    <div class="typo-row">
+      <span class="typo-label">版心宽度</span>
+      <div class="typo-seg">
+        <button type="button" data-width-pick="760px" class="active">标准</button>
+        <button type="button" data-width-pick="940px">宽屏</button>
+      </div>
+    </div>
+    <div class="typo-shortcuts-box">
+      <div class="typo-shortcuts-title">⌨️ 伴读键盘快捷键（支持蓝牙耳机媒体键）</div>
+      <div class="typo-shortcuts-grid">
+        <span><kbd>Space</kbd> 播放/暂停</span>
+        <span><kbd>←</kbd> <kbd>→</kbd> 上/下一句</span>
+        <span><kbd>R</kbd> 单句重听</span>
+        <span><kbd>B</kbd> 双语开关</span>
+        <span><kbd>M</kbd> 译文遮罩</span>
+        <span><kbd>D</kbd> 精听听写</span>
+        <span><kbd>S</kbd> 跟读评测</span>
+        <span><kbd>F</kbd> 专注折叠</span>
+        <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 三色高亮</span>
+        <span><kbd>Alt+点词</kbd> 速查词卡</span>
+      </div>
+    </div>
   </div>
 
   <!-- Modal 1: PDF & Text Importer -->
@@ -702,6 +862,7 @@
       <div class="modal-header">
         <h3>📄 原刊版面与图表对照 · <span id="pdfOriginFileName" class="muted-small"></span></h3>
         <div class="pdf-origin-toolbar">
+          <button type="button" id="btnPdfModalToSplit" class="btn btn-outline btn-sm" title="停靠到左侧与双语正文并排同步阅读">◧ 并排分屏</button>
           <button type="button" id="btnPdfOriginPrev" class="btn btn-outline btn-sm">◀ 上一页</button>
           <span id="pdfOriginPageLabel" class="pdf-origin-page-label">第 1 / 1 页</span>
           <button type="button" id="btnPdfOriginNext" class="btn btn-outline btn-sm">下一页 ▶</button>
