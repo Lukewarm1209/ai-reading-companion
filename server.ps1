@@ -653,21 +653,56 @@ try {
                 continue
             }
 
-            if ($Path -match "^/api/pdfs/(.+)$" -and $Method -eq "GET") {
+            if ($Path -match "^/api/pdfs/(.+)$") {
                 $rawName = [System.Uri]::UnescapeDataString($Matches[1])
                 $pdfsFull = [System.IO.Path]::GetFullPath($PdfsDir)
-                $pdfCandidate = [System.IO.Path]::GetFullPath((Join-Path $PdfsDir $rawName))
-                if (-not $pdfCandidate.StartsWith($pdfsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    Send-Json $Res '{"error":"Forbidden"}' 403
+
+                if ($Method -eq "GET") {
+                    $pdfCandidate = [System.IO.Path]::GetFullPath((Join-Path $PdfsDir $rawName))
+                    if (-not $pdfCandidate.StartsWith($pdfsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        Send-Json $Res '{"error":"Forbidden"}' 403
+                        continue
+                    }
+                    if (Test-Path $pdfCandidate -PathType Leaf) {
+                        $pdfBytes = [System.IO.File]::ReadAllBytes($pdfCandidate)
+                        Send-Bytes -Response $Res -Bytes $pdfBytes -ContentType "application/pdf" -StatusCode 200
+                    } else {
+                        Send-Json $Res '{"error":"PDF not found"}' 404
+                    }
                     continue
                 }
-                if (Test-Path $pdfCandidate -PathType Leaf) {
-                    $pdfBytes = [System.IO.File]::ReadAllBytes($pdfCandidate)
-                    Send-Bytes -Response $Res -Bytes $pdfBytes -ContentType "application/pdf" -StatusCode 200
-                } else {
-                    Send-Json $Res '{"error":"PDF not found"}' 404
+
+                if ($Method -eq "POST" -or $Method -eq "PUT") {
+                    $cleanName = [System.IO.Path]::GetFileName($rawName)
+                    $cleanName = ($cleanName -replace '[\\/:*?"<>|]', '_').Trim()
+                    if ([string]::IsNullOrWhiteSpace($cleanName)) {
+                        $cleanName = "imported_" + [DateTime]::Now.ToString("yyyyMMdd_HHmmss") + ".pdf"
+                    }
+                    if (-not $cleanName.EndsWith(".pdf", [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $cleanName = "$cleanName.pdf"
+                    }
+                    $destPath = [System.IO.Path]::GetFullPath((Join-Path $PdfsDir $cleanName))
+                    if (-not $destPath.StartsWith($pdfsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        Send-Json $Res '{"ok":false,"error":"Forbidden filename"}' 403
+                        continue
+                    }
+                    $pdfBytes = Read-RequestBytes $Req
+                    if (-not $pdfBytes -or $pdfBytes.Length -lt 32) {
+                        Send-Json $Res '{"ok":false,"error":"Empty or invalid PDF payload"}' 400
+                        continue
+                    }
+                    # Verify standard PDF magic header (%PDF-)
+                    $hdr = [System.Text.Encoding]::ASCII.GetString($pdfBytes, 0, [Math]::Min(5, $pdfBytes.Length))
+                    if ($hdr -ne "%PDF-") {
+                        Send-Json $Res '{"ok":false,"error":"Uploaded file is not a valid PDF document"}' 400
+                        continue
+                    }
+                    [System.IO.File]::WriteAllBytes($destPath, $pdfBytes)
+                    $safeNameJson = ($cleanName -replace '\\', '\\\\' -replace '"', '\"')
+                    $sizeMb = [Math]::Round($pdfBytes.Length / 1MB, 2)
+                    Send-Json $Res "{`"ok`":true,`"name`":`"$safeNameJson`",`"sizeMB`":`"$sizeMb`"}"
+                    continue
                 }
-                continue
             }
 
             if ($Path -eq "/api/antigravity/status" -and $Method -eq "GET") {

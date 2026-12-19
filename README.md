@@ -26,9 +26,11 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
    - **Antigravity Local Engine (Recommended, No API Key)**: Automatically uses the local `ConversationService` when started inside Antigravity, **or** the official standalone **Antigravity CLI (`agy`)** headless streaming backend (`--input-format stream-json --output-format stream-json`) when launched via the **`AI Reader`** shortcut outside Antigravity. Supports **Gemini Helium (`Low` / `Medium` / `High` / `XHigh`)**, **Gemini Hydrogen**, **Gemini Neon**, **Gemini Carbon**, and `Flash` / `Pro` tiers.
    - **Google Gemini API Key Mode**: Direct BYO-key option routed through a same-origin `/api/gemini-proxy` with automatic model discovery (`gemini-2.5-*`, `gemini-4-*`, `gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`).
 
-4. **Multilingual PDF Layout Reconstruction & TOC Scanning**
-   - Load PDFs directly from the local `pdfs/` directory or drag-and-drop any PDF in the browser.
-   - Built-in thumbnail page picker and **Table of Contents (TOC) scanner**.
+4. **One-Click Auto-Import & Multilingual PDF Reconstruction**
+   - Drag and drop any PDF directly onto the Bookshelf window (or click **Import PDF** / pick a local file in `pdfs/`).
+   - Uploaded PDFs are automatically archived into local `pdfs/` (`POST /api/pdfs/{name}`), parsed across all pages in batches, deduplicated by title, and streamed live into the categorized Bookshelf as each batch completes.
+   - A persistent top progress banner lets you close the modal and keep reading while remaining batches finish in the background, with live batch logs and clean cancellation at any time.
+   - Built-in thumbnail page picker, **Select Full PDF**, and **Table of Contents (TOC) scanner** remain available whenever you want manual page ranges.
    - Reconstructs 2-column and 3-column layouts in exact reading order while stripping advertisements, running headers/footers, and isolated chart noise.
 
 5. **Zero-Key Multilingual Neural TTS + Gemini 3.8 TTS**

@@ -110,7 +110,7 @@ window.GeminiService = (function () {
     }
 
     const jobId = startData.jobId;
-    const deadline = Date.now() + 180000;
+    const deadline = Date.now() + 240000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 750));
       const pollRes = await fetch(`/api/antigravity/poll/${encodeURIComponent(jobId)}`);

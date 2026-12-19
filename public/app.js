@@ -77,6 +77,9 @@
   let loadedPdfFileRef = null;
   let thumbStartPage = 1;
   const THUMBS_PER_PAGE = 8;
+  let isPdfParsingActive = false;
+  let pdfParseCancelRequested = false;
+  let globalDragDepth = 0;
 
   // DOM References
   const el = {
@@ -152,7 +155,14 @@
     btnOpenExternal: document.getElementById("btnOpenExternal"),
     btnOpenExternalBanner: document.getElementById("btnOpenExternalBanner"),
     idePreviewBanner: document.getElementById("idePreviewBanner"),
+    autoImportBanner: document.getElementById("autoImportBanner"),
+    autoImportText: document.getElementById("autoImportText"),
+    autoImportBarFill: document.getElementById("autoImportBarFill"),
+    btnAutoImportDetail: document.getElementById("btnAutoImportDetail"),
+    btnAutoImportStop: document.getElementById("btnAutoImportStop"),
+    globalPdfDropOverlay: document.getElementById("globalPdfDropOverlay"),
     importModal: document.getElementById("importModal"),
+    chkAutoParseOnDrop: document.getElementById("chkAutoParseOnDrop"),
     localPdfsBox: document.getElementById("localPdfsBox"),
     pdfDropZone: document.getElementById("pdfDropZone"),
     pdfFileInput: document.getElementById("pdfFileInput"),
@@ -162,6 +172,7 @@
     btnScanToc: document.getElementById("btnScanToc"),
     tocResultBox: document.getElementById("tocResultBox"),
     pageRangeInput: document.getElementById("pageRangeInput"),
+    btnSelectAllPages: document.getElementById("btnSelectAllPages"),
     btnThumbPrev: document.getElementById("btnThumbPrev"),
     btnThumbNext: document.getElementById("btnThumbNext"),
     thumbRangeLabel: document.getElementById("thumbRangeLabel"),
@@ -169,6 +180,9 @@
     parseProgressBox: document.getElementById("parseProgressBox"),
     parseProgressText: document.getElementById("parseProgressText"),
     parseProgressFill: document.getElementById("parseProgressFill"),
+    btnStopPdfParse: document.getElementById("btnStopPdfParse"),
+    parseBatchLog: document.getElementById("parseBatchLog"),
+    btnParseFullPdf: document.getElementById("btnParseFullPdf"),
     btnStartPdfParse: document.getElementById("btnStartPdfParse"),
     rawTitleInput: document.getElementById("rawTitleInput"),
     rawTextInput: document.getElementById("rawTextInput"),
@@ -1803,7 +1817,65 @@
     URL.revokeObjectURL(url);
   }
 
-  // PDF Importer Logic
+  // PDF Importer & Auto-Parse Logic
+  function setAutoImportProgress({ active, text = "", pct = 0 }) {
+    const safePct = Math.max(0, Math.min(100, Math.round(pct)));
+    if (el.parseProgressBox && active) {
+      el.parseProgressBox.classList.remove("hidden");
+    }
+    if (el.parseProgressText && text) {
+      el.parseProgressText.textContent = text;
+    }
+    if (el.parseProgressFill) {
+      el.parseProgressFill.style.width = `${safePct}%`;
+    }
+    if (el.autoImportBanner) {
+      el.autoImportBanner.classList.toggle("hidden", !active);
+    }
+    if (el.autoImportText && text) {
+      el.autoImportText.textContent = text;
+    }
+    if (el.autoImportBarFill) {
+      el.autoImportBarFill.style.width = `${safePct}%`;
+    }
+  }
+
+  function appendParseLog(line) {
+    if (!el.parseBatchLog) return;
+    el.parseBatchLog.classList.remove("hidden");
+    const row = document.createElement("div");
+    row.textContent = line;
+    el.parseBatchLog.appendChild(row);
+    el.parseBatchLog.scrollTop = el.parseBatchLog.scrollHeight;
+  }
+
+  async function uploadPdfToLocalLibrary(file) {
+    const res = await fetch(`/api/pdfs/${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/pdf" },
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.name) {
+      throw new Error(data.error || `上传 PDF 到本地失败 (HTTP ${res.status})`);
+    }
+    return data.name;
+  }
+
+  function normalizeTitleKey(title) {
+    return String(title || "")
+      .toLowerCase()
+      .replace(/[\s\p{P}\p{S}]+/gu, "");
+  }
+
+  function isDuplicateParsedArticle(sourceFile, title) {
+    const key = normalizeTitleKey(title);
+    if (!key) return false;
+    return articles.some(
+      (a) => String(a.sourceFile || "") === String(sourceFile || "") && normalizeTitleKey(a.title) === key
+    );
+  }
+
   async function refreshLocalPdfsList() {
     if (!el.localPdfsBox) return;
     try {
@@ -1816,37 +1888,54 @@
       }
       el.localPdfsBox.classList.remove("hidden");
       el.localPdfsBox.innerHTML = `
-        <div class="local-pdfs-title">📂 检测到本地 C:\\workspace\\pdfs 目录下的期刊（点击直接加载选页）：</div>
+        <div class="local-pdfs-title">📂 本地 pdfs/ 目录中的文档（点击预览选页，或点「⚡ 自动入架」直接整本解析）：</div>
         <div class="local-pdfs-list">
           ${list
             .map(
               (item, i) =>
-                `<button class="local-pdf-pill" data-local-pdf-idx="${i}">📰 ${escapeHtml(item.name)} <span class="muted-small">(${escapeHtml(
+                `<div class="local-pdf-group">
+                   <button class="local-pdf-pill" data-local-pdf-idx="${i}">📰 ${escapeHtml(item.name)} <span class="muted-small">(${escapeHtml(
                   item.sizeMB
-                )} MB)</span></button>`
+                )} MB)</span></button>
+                   <button class="local-pdf-auto-btn" data-local-pdf-auto="${i}" title="整本自动解析并实时加入书架">⚡ 自动入架</button>
+                 </div>`
             )
             .join("")}
         </div>
       `;
+
+      const loadLocalPdfByIdx = async (idx, triggerBtn, forceAuto) => {
+        const item = list[idx];
+        if (!item) return;
+        triggerBtn.disabled = true;
+        const origHtml = triggerBtn.innerHTML;
+        triggerBtn.textContent = "⏳ 读取中…";
+        try {
+          const pdfRes = await fetch(`/api/pdfs/${encodeURIComponent(item.name)}`);
+          if (!pdfRes.ok) throw new Error("读取本地 PDF 失败");
+          const blob = await pdfRes.blob();
+          const fileObj = new File([blob], item.name, { type: "application/pdf" });
+          await handlePdfFileSelected(fileObj, item.name, {
+            forceAuto,
+            autoIfEnabled: false,
+          });
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          triggerBtn.disabled = false;
+          triggerBtn.innerHTML = origHtml;
+        }
+      };
+
       el.localPdfsBox.querySelectorAll("[data-local-pdf-idx]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const item = list[parseInt(btn.getAttribute("data-local-pdf-idx"), 10)];
-          if (!item) return;
-          btn.disabled = true;
-          const origHtml = btn.innerHTML;
-          btn.textContent = `⏳ 正在读取 ${item.name}…`;
-          try {
-            const pdfRes = await fetch(`/api/pdfs/${encodeURIComponent(item.name)}`);
-            if (!pdfRes.ok) throw new Error("读取本地 PDF 失败");
-            const blob = await pdfRes.blob();
-            const fileObj = new File([blob], item.name, { type: "application/pdf" });
-            await handlePdfFileSelected(fileObj, item.name);
-          } catch (err) {
-            showToast(err.message);
-          } finally {
-            btn.disabled = false;
-            btn.innerHTML = origHtml;
-          }
+        btn.addEventListener("click", () => {
+          loadLocalPdfByIdx(parseInt(btn.getAttribute("data-local-pdf-idx"), 10), btn, false);
+        });
+      });
+
+      el.localPdfsBox.querySelectorAll("[data-local-pdf-auto]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          loadLocalPdfByIdx(parseInt(btn.getAttribute("data-local-pdf-auto"), 10), btn, true);
         });
       });
     } catch {
@@ -1854,20 +1943,47 @@
     }
   }
 
-  async function handlePdfFileSelected(file, localPdfName = "") {
+  async function handlePdfFileSelected(file, localPdfName = "", options = {}) {
     if (!file) return;
+    if (isPdfParsingActive) {
+      showToast("当前已有 PDF 正在自动解析中，请先等待完成或点击「⏹ 停止」");
+      return;
+    }
     try {
-      loadedLocalPdfName = localPdfName || "";
+      let resolvedLocalName = localPdfName || "";
+      // Persist newly dropped/selected PDFs into local pdfs/ once to avoid heavy Base64 re-uploads
+      if (!resolvedLocalName) {
+        try {
+          resolvedLocalName = await uploadPdfToLocalLibrary(file);
+          refreshLocalPdfsList();
+          showToast(`📂 已将 ${resolvedLocalName} 保存至本地 pdfs/ 目录`);
+        } catch (uploadErr) {
+          console.warn("Failed to archive PDF locally; falling back to in-memory upload:", uploadErr);
+        }
+      }
+
+      loadedLocalPdfName = resolvedLocalName;
       loadedPdfFileRef = file;
       loadedPdfInfo = await window.PdfHelper.loadPdfFile(file);
+      if (resolvedLocalName) {
+        loadedPdfInfo.fileName = resolvedLocalName;
+      }
       el.pdfWorkspace.classList.remove("hidden");
       el.tocResultBox.classList.add("hidden");
       el.parseProgressBox.classList.add("hidden");
+      if (el.parseBatchLog) {
+        el.parseBatchLog.innerHTML = "";
+        el.parseBatchLog.classList.add("hidden");
+      }
       el.pdfFileNameLabel.textContent = loadedPdfInfo.fileName;
       el.pdfMetaLabel.textContent = ` · 共 ${loadedPdfInfo.numPages} 页 (${loadedPdfInfo.sizeMB} MB)`;
 
-      // Smart default range: if <= 6 pages, select all; if full issue, suggest pages 9-11
-      if (loadedPdfInfo.numPages <= 6) {
+      const shouldAuto =
+        options.forceAuto === true ||
+        (options.autoIfEnabled !== false && el.chkAutoParseOnDrop && el.chkAutoParseOnDrop.checked);
+
+      // Select full PDF when auto-parsing or short document; otherwise keep quick preview range
+      if (shouldAuto || loadedPdfInfo.numPages <= 6) {
         el.pageRangeInput.value = `1-${loadedPdfInfo.numPages}`;
         thumbStartPage = 1;
       } else {
@@ -1877,6 +1993,10 @@
         thumbStartPage = 1;
       }
       await renderThumbnailGrid();
+
+      if (shouldAuto) {
+        await runPdfParsing({ fullBook: true, isAutoTriggered: true });
+      }
     } catch (err) {
       showToast("加载 PDF 失败: " + err.message);
     }
@@ -1922,11 +2042,20 @@
     return btoa(binary);
   }
 
-  async function runPdfParsing() {
+  async function runPdfParsing(options = {}) {
     if (!requireApiKeyOrOpenSettings()) return;
     if (!loadedPdfInfo) {
       showToast("请先选择一个 PDF 文件");
       return;
+    }
+    if (isPdfParsingActive) {
+      showToast("当前已有 PDF 正在解析中，可先点击停止再开始新任务");
+      return;
+    }
+
+    if (options.fullBook) {
+      el.pageRangeInput.value = `1-${loadedPdfInfo.numPages}`;
+      renderThumbnailGrid().catch(() => {});
     }
 
     const pages = window.PdfHelper.parsePageRange(el.pageRangeInput.value, loadedPdfInfo.numPages);
@@ -1938,11 +2067,29 @@
     const usingAg = window.GeminiService.isUsingAntigravity();
     const batchSize = usingAg ? 2 : 3;
     const batches = window.PdfHelper.chunkArray(pages, batchSize);
+    const fileLabel = loadedPdfInfo.fileName;
+
+    isPdfParsingActive = true;
+    pdfParseCancelRequested = false;
     el.btnStartPdfParse.disabled = true;
-    el.parseProgressBox.classList.remove("hidden");
-    el.parseProgressFill.style.width = "6%";
+    if (el.btnParseFullPdf) el.btnParseFullPdf.disabled = true;
+    if (el.btnStopPdfParse) el.btnStopPdfParse.classList.remove("hidden");
+    if (el.parseBatchLog) {
+      el.parseBatchLog.innerHTML = "";
+      el.parseBatchLog.classList.add("hidden");
+    }
+
+    setAutoImportProgress({
+      active: true,
+      text: `正在自动解析《${fileLabel}》（共 ${pages.length} 页 · ${batches.length} 批）…`,
+      pct: 5,
+    });
+    appendParseLog(`🚀 开始解析《${fileLabel}》：共 ${pages.length} 页，分 ${batches.length} 批，文章会实时写入书架`);
 
     const newlyCreatedArticles = [];
+    let skippedDuplicates = 0;
+    let failedBatches = 0;
+
     try {
       let cachedPdfBase64 = "";
       if (usingAg && !loadedLocalPdfName && loadedPdfFileRef) {
@@ -1950,40 +2097,61 @@
       }
 
       for (let i = 0; i < batches.length; i++) {
+        if (pdfParseCancelRequested) {
+          appendParseLog("⏹ 已按你的要求停止剩余批次（此前解析的文章均已保存到书架）");
+          break;
+        }
+
         const batchPages = batches[i];
         const label =
           batchPages.length === 1
             ? `p.${batchPages[0]}`
             : `pp.${batchPages[0]}-${batchPages[batchPages.length - 1]}`;
-        el.parseProgressText.textContent = usingAg
-          ? `正在使用 Antigravity Ultra 解析版面 (${label}，批次 ${i + 1}/${batches.length})…`
-          : `正在用 Gemini 视觉重构版面 (${label}，批次 ${i + 1}/${batches.length})…`;
-        el.parseProgressFill.style.width = `${Math.round(((i + 0.35) / batches.length) * 100)}%`;
+        const statusMsg = `${fileLabel} · ${label}（批次 ${i + 1}/${batches.length} · 已入架 ${newlyCreatedArticles.length} 篇）`;
+        setAutoImportProgress({
+          active: true,
+          text: usingAg ? `Antigravity 解析中：${statusMsg}` : `Gemini 解析中：${statusMsg}`,
+          pct: Math.round(((i + 0.3) / batches.length) * 100),
+        });
 
-        let extractedArticles;
-        if (usingAg) {
-          extractedArticles = await window.GeminiService.parsePdfViaAntigravity({
-            pdfName: loadedLocalPdfName,
-            pdfBase64: cachedPdfBase64,
-            pages: batchPages,
-            pageRangeLabel: label,
-          });
-        } else {
-          const inlineParts = await window.PdfHelper.extractPagesAsInlineParts(batchPages);
-          extractedArticles = await window.GeminiService.parseEconomistPages(inlineParts, label);
+        let extractedArticles = [];
+        try {
+          if (usingAg) {
+            extractedArticles = await window.GeminiService.parsePdfViaAntigravity({
+              pdfName: loadedLocalPdfName,
+              pdfBase64: cachedPdfBase64,
+              pages: batchPages,
+              pageRangeLabel: label,
+            });
+          } else {
+            const inlineParts = await window.PdfHelper.extractPagesAsInlineParts(batchPages);
+            extractedArticles = await window.GeminiService.parseEconomistPages(inlineParts, label);
+          }
+        } catch (batchErr) {
+          failedBatches++;
+          appendParseLog(`⚠️ [${label}] 本批跳过：${batchErr.message}`);
+          continue;
         }
 
-        for (const art of extractedArticles) {
-          if (!art.paragraphs || art.paragraphs.length === 0) continue;
+        let batchAdded = 0;
+        for (const art of extractedArticles || []) {
+          if (!art || !Array.isArray(art.paragraphs) || art.paragraphs.length === 0) continue;
+          const artTitle = art.title || `Untitled (${label})`;
+          if (isDuplicateParsedArticle(fileLabel, artTitle)) {
+            skippedDuplicates++;
+            appendParseLog(`↷ [${label}] 已存在同名文章，自动跳过：《${artTitle}》`);
+            continue;
+          }
           const record = {
             id: "doc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
-            sourceFile: loadedPdfInfo.fileName,
+            sourceFile: fileLabel,
             pageRange: label,
+            pageNumber: batchPages[0],
             createdAt: new Date().toISOString(),
             lang: art.lang || "",
             category: art.category || "",
             section: art.section || "Article",
-            title: art.title || `Untitled (${label})`,
+            title: artTitle,
             subtitle: art.subtitle || "",
             summary_zh: art.summary_zh || "",
             tags: Array.isArray(art.tags) ? art.tags : [],
@@ -1995,23 +2163,58 @@
           await saveArticleToDisk(record);
           articles.unshift(record);
           newlyCreatedArticles.push(record);
+          batchAdded++;
+          appendParseLog(
+            `✅ [${label}] 已入架：《${record.title}》 (${record.category} · ${getLanguageMeta(record.lang).shortLabel})`
+          );
         }
 
-        el.parseProgressFill.style.width = `${Math.round(((i + 1) / batches.length) * 100)}%`;
+        if (batchAdded === 0) {
+          appendParseLog(`· [${label}] 无新增正文（可能为封面/目录/广告页）`);
+        } else {
+          // Live incremental bookshelf update after every batch
+          renderArticleShelf();
+        }
+
+        setAutoImportProgress({
+          active: true,
+          text: `${fileLabel} · 完成 ${i + 1}/${batches.length} 批（已入架 ${newlyCreatedArticles.length} 篇）`,
+          pct: Math.round(((i + 1) / batches.length) * 100),
+        });
       }
 
       if (newlyCreatedArticles.length === 0) {
-        showToast("所选页面未检测到正文文章（可能是纯封面或广告页），请尝试其他页码。");
+        if (skippedDuplicates > 0) {
+          showToast(`书架中已包含该 PDF 的 ${skippedDuplicates} 篇文章，未重复添加。`, 4500);
+        } else if (failedBatches > 0) {
+          showToast(`解析未获得新文章（${failedBatches} 个批次失败），请检查上方进度日志。`, 5000);
+        } else {
+          showToast("所选页面未检测到正文文章（可能是纯封面或广告页），请尝试其他页码。");
+        }
       } else {
-        showToast(`🎉 成功解析出 ${newlyCreatedArticles.length} 篇文章并已分类加入书架！`);
-        closeModal("importModal");
-        selectArticle(newlyCreatedArticles[0].id, false);
-        switchMainView("shelf");
+        const stopHint = pdfParseCancelRequested ? "（已手动停止）" : "";
+        const failHint = failedBatches > 0 ? `，${failedBatches} 批跳过` : "";
+        showToast(
+          `🎉 ${stopHint}成功将 ${newlyCreatedArticles.length} 篇文章自动分类加入书架${failHint}！`,
+          5000
+        );
+        if (!pdfParseCancelRequested) {
+          closeModal("importModal");
+          selectArticle(newlyCreatedArticles[0].id, false);
+          switchMainView("shelf");
+        } else {
+          renderArticleShelf();
+        }
       }
     } catch (err) {
       showToast("解析失败: " + err.message, 5000);
     } finally {
+      isPdfParsingActive = false;
+      pdfParseCancelRequested = false;
       el.btnStartPdfParse.disabled = false;
+      if (el.btnParseFullPdf) el.btnParseFullPdf.disabled = false;
+      if (el.btnStopPdfParse) el.btnStopPdfParse.classList.add("hidden");
+      setAutoImportProgress({ active: false });
     }
   }
 
@@ -2351,7 +2554,11 @@
 
     // PDF Drag & Drop + Input
     el.pdfDropZone.addEventListener("click", () => el.pdfFileInput.click());
-    el.pdfFileInput.addEventListener("change", (e) => handlePdfFileSelected(e.target.files[0]));
+    el.pdfFileInput.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (f) handlePdfFileSelected(f, "", { autoIfEnabled: true });
+    });
     el.pdfDropZone.addEventListener("dragover", (e) => {
       e.preventDefault();
       el.pdfDropZone.classList.add("dragover");
@@ -2359,10 +2566,77 @@
     el.pdfDropZone.addEventListener("dragleave", () => el.pdfDropZone.classList.remove("dragover"));
     el.pdfDropZone.addEventListener("drop", (e) => {
       e.preventDefault();
+      e.stopPropagation();
       el.pdfDropZone.classList.remove("dragover");
+      globalDragDepth = 0;
+      if (el.globalPdfDropOverlay) el.globalPdfDropOverlay.classList.add("hidden");
       const file = e.dataTransfer?.files?.[0];
-      if (file) handlePdfFileSelected(file);
+      if (file) handlePdfFileSelected(file, "", { autoIfEnabled: true });
     });
+
+    // Global Window Drag & Drop so users can drop any PDF straight onto the Bookshelf
+    const hasDraggedFiles = (ev) => Array.from(ev.dataTransfer?.types || []).includes("Files");
+    window.addEventListener("dragenter", (e) => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      globalDragDepth++;
+      if (el.globalPdfDropOverlay) el.globalPdfDropOverlay.classList.remove("hidden");
+    });
+    window.addEventListener("dragover", (e) => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+    });
+    window.addEventListener("dragleave", (e) => {
+      if (!hasDraggedFiles(e)) return;
+      globalDragDepth = Math.max(0, globalDragDepth - 1);
+      if (globalDragDepth === 0 && el.globalPdfDropOverlay) {
+        el.globalPdfDropOverlay.classList.add("hidden");
+      }
+    });
+    window.addEventListener("drop", (e) => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      globalDragDepth = 0;
+      if (el.globalPdfDropOverlay) el.globalPdfDropOverlay.classList.add("hidden");
+      const files = Array.from(e.dataTransfer?.files || []);
+      const pdfFile = files.find((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
+      if (!pdfFile) {
+        showToast("请拖入 .pdf 格式文档");
+        return;
+      }
+      openModal("importModal");
+      document.querySelectorAll("[data-import-tab]").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-import-tab") === "pdf");
+      });
+      document.getElementById("importTabPdf")?.classList.remove("hidden");
+      document.getElementById("importTabText")?.classList.add("hidden");
+      handlePdfFileSelected(pdfFile, "", { autoIfEnabled: true });
+    });
+
+    if (el.btnSelectAllPages) {
+      el.btnSelectAllPages.addEventListener("click", () => {
+        if (!loadedPdfInfo) return;
+        el.pageRangeInput.value = `1-${loadedPdfInfo.numPages}`;
+        renderThumbnailGrid();
+      });
+    }
+    if (el.btnParseFullPdf) {
+      el.btnParseFullPdf.addEventListener("click", () => runPdfParsing({ fullBook: true }));
+    }
+    const requestStopPdfParse = () => {
+      if (!isPdfParsingActive) return;
+      pdfParseCancelRequested = true;
+      showToast("正在停止解析，待当前批次完成后保留所有已入架文章…", 4000);
+    };
+    if (el.btnStopPdfParse) {
+      el.btnStopPdfParse.addEventListener("click", requestStopPdfParse);
+    }
+    if (el.btnAutoImportStop) {
+      el.btnAutoImportStop.addEventListener("click", requestStopPdfParse);
+    }
+    if (el.btnAutoImportDetail) {
+      el.btnAutoImportDetail.addEventListener("click", () => openModal("importModal"));
+    }
 
     el.btnThumbPrev.addEventListener("click", () => {
       thumbStartPage = Math.max(1, thumbStartPage - THUMBS_PER_PAGE);
@@ -2424,7 +2698,7 @@
       }
     });
 
-    el.btnStartPdfParse.addEventListener("click", runPdfParsing);
+    el.btnStartPdfParse.addEventListener("click", () => runPdfParsing({ fullBook: false }));
 
     // Raw Text Parsing
     el.btnStartTextParse.addEventListener("click", async () => {
