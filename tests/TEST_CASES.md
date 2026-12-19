@@ -1,6 +1,6 @@
 # AI Reading Companion - Test Case Specification
 
-This document defines the complete verification matrix (**44 test cases across 7 suites**) for **AI Reading Companion** across Windows (`server.ps1`) and macOS/POSIX (`server_mac.py`).
+This document defines the complete verification matrix (**45 test cases across 7 suites**) for **AI Reading Companion** across Windows (`server.ps1`) and macOS/POSIX (`server_mac.py`).
 
 All automated tests run against **isolated temporary `data/` and `pdfs/` directories** on an ephemeral port (`8769` by default) and never modify user library files.
 
@@ -114,4 +114,5 @@ All automated tests run against **isolated temporary `data/` and `pdfs/` directo
 | **TC-041** | Single-row Reader bar & mutually exclusive popovers | Browser E2E | Open Reader and 3-column PDF Split-Screen at `1440x900`; open `🔊 1.0x`, `Aa`, and `⋯` popovers sequentially. | `.player-bar` stays single-row (`~48px`) with all 11 controls visible; opening one popover closes the others. |
 | **TC-042** | `Alt + Click` Quick Word Card & 4-tier SRS highlighting | Browser E2E | `Alt + Click` word in Reader, save to vocab, mark as Known in hover popover. | Word card displays lemma/phonetic/meaning; saved word highlight updates across SRS tiers and coverage %. |
 | **TC-043** | Warm Sepia, Blur-to-Peek & Blind Dictation LCS diff | Browser E2E | Switch to Sepia theme in `Aa`, enable `👁️` blur mask, open `🎧 听写`, submit partial sentence. | Translations blur until hovered/Alt-held; dictation diff highlights hits green and missed words red with accuracy %. |
-| **TC-044** | Hybrid PDF text-layer import & EPUB chapter import | Browser E2E | Upload digital PDF (`#chkFastTextParse` checked) and `.epub` file in `#importModal`. | Digital PDF logs `⚡ 文字层极速直解` and adds articles live; EPUB lists selectable chapters and imports concurrently. |
+| **TC-044** | Hybrid PDF text-layer import & EPUB chapter import | Browser E2E | Upload digital PDF (`#chkFastTextParse` checked) and `.epub` file in `#importModal`. | Digital PDF uses the fast text-layer channel and adds articles live; EPUB lists selectable chapters and imports concurrently. |
+| **TC-045** | Silent default for Grammar / Meaning / Vocab analysis | Auto (`run-tests.ps1` / `test_server_mac.py`) | Verify `SILENT_STUDY_MODES` (`grammar`, `meaning`, `vocab`) in `submitTutorQuestion` and explicit `autoSpeak: false` across `.quick-chip`, `#selectionToolbar`, and `#btnQwAskTutor`, while preserving manual `[data-replay-idx]` playback. | None of the 3 study analysis workflows auto-speak by default; clicking the in-bubble speaker button still plays audio on demand. |

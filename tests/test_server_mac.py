@@ -137,6 +137,19 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         self.assertIn("ensurePdfJsLoaded", helper)
         self.assertIn("ensurePdfLibLoaded", helper)
 
+    def test_tc045_study_modes_silent_by_default(self):
+        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        self.assertRegex(
+            app_js,
+            r'SILENT_STUDY_MODES\s*=\s*new Set\(\["grammar",\s*"meaning",\s*"vocab"\]\)',
+        )
+        self.assertIn("!SILENT_STUDY_MODES.has(mode)", app_js)
+        for m in re.finditer(r"submitTutorQuestion\(\{[\s\S]*?\}\)", app_js):
+            call = m.group(0)
+            if re.search(r'mode:\s*"(grammar|meaning|vocab)"', call) or "labels[mode]" in call:
+                self.assertRegex(call, r"autoSpeak:\s*false", f"Missing autoSpeak: false in {call}")
+        self.assertRegex(app_js, r"data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true\)")
+
 
 class ServerMacApiTests(unittest.TestCase):
     @classmethod

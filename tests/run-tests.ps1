@@ -225,6 +225,19 @@ Invoke-TestCase "TC-039" "Zero render-blocking PDF vendor scripts in index.html 
     Assert-True ($helper -match 'ensurePdfJsLoaded' -and $helper -match 'ensurePdfLibLoaded') "Lazy PDF loader functions missing in pdf-helper.js"
 }
 
+Invoke-TestCase "TC-045" "Grammar / Meaning / Vocab study modes stay silent by default across all entry points" {
+    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    Assert-True ($appJs -match 'SILENT_STUDY_MODES\s*=\s*new Set\(\["grammar",\s*"meaning",\s*"vocab"\]\)') "SILENT_STUDY_MODES set missing or incomplete in app.js"
+    Assert-True ($appJs -match '!SILENT_STUDY_MODES\.has\(mode\)') "submitTutorQuestion does not default study modes to silent"
+    foreach ($m in [regex]::Matches($appJs, 'submitTutorQuestion\(\{[\s\S]*?\}\)')) {
+        $call = $m.Value
+        if ($call -match 'mode:\s*"(grammar|meaning|vocab)"' -or $call -match 'questionText:\s*labels\[mode\]') {
+            Assert-True ($call -match 'autoSpeak:\s*false') "Study-mode submitTutorQuestion call missing autoSpeak: false -> $call"
+        }
+    }
+    Assert-True ($appJs -match 'data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true\)') "Manual bubble replay button missing"
+}
+
 # ============================================================
 # Start Isolated Test Server Instance for Suites 2-6
 # ============================================================

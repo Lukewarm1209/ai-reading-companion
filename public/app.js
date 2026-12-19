@@ -2918,11 +2918,13 @@
         submitTutorQuestion({
           questionText: `请解析划选片段 "${phrase}" 在当前句子中的语法结构与作用，并顺带梳理整句主干。`,
           mode: "grammar",
+          autoSpeak: false,
         });
       } else if (action === "vocab") {
         submitTutorQuestion({
           questionText: `请详细讲解 "${phrase}" 在当前语境中的精准含义、读音/词形变化、引申用法及常见搭配。`,
           mode: "vocab",
+          autoSpeak: false,
         });
       } else if (action === "speak") {
         speakSnippet(phrase, false);
@@ -3009,7 +3011,15 @@
     el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
   }
 
-  async function submitTutorQuestion({ questionText = "", audioWavBase64 = null, mode = "auto", autoSpeak = true }) {
+  // Structured study analysis modes stay silent by default; users can still replay via the bubble button.
+  const SILENT_STUDY_MODES = new Set(["grammar", "meaning", "vocab"]);
+
+  async function submitTutorQuestion({
+    questionText = "",
+    audioWavBase64 = null,
+    mode = "auto",
+    autoSpeak = null,
+  }) {
     if (!requireApiKeyOrOpenSettings()) return;
     if (!currentArticle) return;
 
@@ -3073,7 +3083,9 @@
       renderChatHistory();
 
       const settings = window.GeminiService.getSettings();
-      if (autoSpeak && settings.autoSpeakReply && result.spoken_reply) {
+      const shouldAutoSpeak =
+        autoSpeak !== null ? Boolean(autoSpeak) : !SILENT_STUDY_MODES.has(mode);
+      if (shouldAutoSpeak && settings.autoSpeakReply && result.spoken_reply) {
         speakSnippet(result.spoken_reply, true);
       }
     } catch (err) {
@@ -5484,6 +5496,7 @@
       submitTutorQuestion({
         questionText: `请结合当前句子深入讲解 "${w}" 的词源/本义与引申义、语法搭配以及 2 个地道外刊仿写例句。`,
         mode: "vocab",
+        autoSpeak: false,
       });
     });
 

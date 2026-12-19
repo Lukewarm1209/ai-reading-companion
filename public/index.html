@@ -283,9 +283,9 @@
           <button id="btnClearSelection" class="btn-clear-sel" title="取消片段限定">×</button>
         </div>
         <div class="quick-chips">
-          <button class="quick-chip" data-mode="grammar">📐 语法拆解</button>
-          <button class="quick-chip" data-mode="meaning">🌍 句意背景</button>
-          <button class="quick-chip" data-mode="vocab">✍️ 词汇仿写</button>
+          <button class="quick-chip" data-mode="grammar" title="拆解本句语法结构与核心成分（默认关闭自动朗读，可按需点击气泡内语音按钮）">📐 语法拆解</button>
+          <button class="quick-chip" data-mode="meaning" title="结合上下文剖析句意与背景（默认关闭自动朗读，可按需点击气泡内语音按钮）">🌍 句意背景</button>
+          <button class="quick-chip" data-mode="vocab" title="提炼核心词汇搭配并生成仿写例句（默认关闭自动朗读，可按需点击气泡内语音按钮）">✍️ 词汇仿写</button>
         </div>
 
         <!-- AI Shadowing & Pronunciation Studio -->
@@ -338,8 +338,8 @@
   <!-- Compact Floating Text Selection Toolbar -->
   <div id="selectionToolbar" class="selection-toolbar hidden">
     <button data-sel-action="quickdict" title="行内语境速查词卡 (Alt+单击单词)">📖 词卡</button>
-    <button data-sel-action="grammar" title="拆解句子语法结构">📐 语法</button>
-    <button data-sel-action="vocab" title="深度讲解语境词义">💡 词义</button>
+    <button data-sel-action="grammar" title="拆解句子语法结构（默认关闭自动朗读）">📐 语法</button>
+    <button data-sel-action="vocab" title="深度讲解语境词义与搭配（默认关闭自动朗读）">💡 词义</button>
     <button data-sel-action="speak" title="朗读所选片段">🔊</button>
     <button data-sel-action="save" title="存入生词本">⭐ 收藏</button>
     <span class="sel-divider"></span>
@@ -678,7 +678,7 @@
 
         <label class="form-field checkbox-inline">
           <input type="checkbox" id="chkAutoSpeakReply" checked />
-          <span>外教答疑后自动语音播报解答</span>
+          <span>自由/语音提问后自动语音播报解答（语法拆解 / 句意背景 / 词汇仿写默认关闭自动朗读）</span>
         </label>
 
         <details id="geminiApiDetails" class="settings-details">
