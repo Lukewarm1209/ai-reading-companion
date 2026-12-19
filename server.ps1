@@ -1739,7 +1739,7 @@ Output JSON Schema:
                         $cand = [System.IO.Path]::GetFullPath((Join-Path $PdfsDir $pdfName))
                         if (-not $cand.StartsWith($pdfsFull, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path $cand -PathType Leaf)) {
                             Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
-                            Send-Json $Res '{"ok":false,"error":"PDF file not found in C:\\workspace\\pdfs"}' 404
+                            Send-Json $Res '{"ok":false,"error":"PDF file not found in local pdfs directory"}' 404
                             continue
                         }
                         $pdfPath = $cand

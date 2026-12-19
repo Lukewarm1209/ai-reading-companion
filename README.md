@@ -142,6 +142,25 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 ---
 
+## Testing
+
+See [tests/TEST_CASES.md](tests/TEST_CASES.md) for the full 44-case verification matrix (static integrity, HTTP/ETag/SSRF security, multilingual CRUD & shelf index caching, PDF/EPUB parsing, auto-shutdown lifecycle, live AI warm worker pool, and UI E2E workflows). All automated tests use isolated temporary `data/` and `pdfs/` directories.
+
+- **Windows**:
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run-tests.ps1
+  # Optional: include live Antigravity AI & parallel text-layer parsing tests
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run-tests.ps1 -IncludeLiveAI
+  ```
+- **macOS / POSIX**:
+  ```bash
+  ./tests/run-tests.sh
+  # Optional: include live Antigravity AI integration tests
+  ./tests/run-tests.sh --live-ai
+  ```
+
+---
+
 ## Project Structure
 
 ```text
