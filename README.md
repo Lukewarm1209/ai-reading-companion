@@ -30,7 +30,7 @@ It runs entirely on your machine as a lightweight **native desktop app** (or in 
 | :--- | :--- |
 | [**`AI-Reader-v2.1.0-Windows-x64-Portable.zip`**](https://github.com/Lukewarm1209/ai-reading-companion/releases/latest) | **Recommended for Windows.** Unzip anywhere, double-click `AI Reader.exe`. |
 | [`AI-Reader-v2.1.0-Windows-x64.exe`](https://github.com/Lukewarm1209/ai-reading-companion/releases/latest) | Desktop binary only. Place it in the root of a cloned repository (next to `server.py`). |
-| macOS `.app` / `.dmg` | Build locally with `./scripts/macos/build-desktop.sh --dmg` (see [Quick Start](#quick-start)). |
+| macOS `.dmg` (Apple Silicon / Intel) | Built in the cloud by GitHub Actions (see [Option C](#option-c-build-in-the-cloud-github-actions)), or locally with `./scripts/macos/build-desktop.sh --dmg`. |
 
 > On first launch, the app downloads the official portable Python 3.12 runtime (~11 MB, SHA-256 verified) into `.runtime/`. The binary is not code-signed, so Windows SmartScreen may ask you to confirm: choose **More info -> Run anyway**.
 
@@ -210,6 +210,18 @@ Double-click **`AI Reader`** in Finder. The launcher detects the macOS system pr
 
 **Browser-only mode (any OS):** `python3 server.py --port 8765 --open-browser`, then visit `http://localhost:8765/`.
 
+### Option C: Build in the cloud (GitHub Actions)
+
+The workflow [`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml) compiles the desktop app on GitHub-hosted runners for **Windows x64**, **macOS Apple Silicon** and **macOS Intel**. Builds are free for public repositories.
+
+| Trigger | How | Output |
+| :--- | :--- | :--- |
+| Manual test build | **Actions** tab -> *Build Desktop Releases* -> **Run workflow** (or `gh workflow run release-desktop.yml`) | Downloadable artifacts on the run page (kept 90 days) |
+| Publish a release | `git tag v2.2.0` then `git push origin v2.2.0` | Windows `.exe`, Windows portable `.zip` and both macOS `.dmg` files attached to the GitHub Release |
+| Add builds to an existing release | **Run workflow** with `release_tag` set (for example `v2.1.0`) | That tag is checked out, built, and its assets are uploaded to the release (same-name files are replaced) |
+
+> macOS builds are ad-hoc signed but not notarized. On first launch, right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine "/Applications/AI Reader.app"`. The macOS app uses the system `python3` (install with `xcode-select --install`).
+
 ---
 
 ## Testing
@@ -234,6 +246,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run-tests.ps1 -Inclu
 
 ```text
 ai-reading-companion/
+├── .github/workflows/        # GitHub Actions cloud builds for Windows and macOS desktop releases
 ├── server.py                 # Cross-platform Python HTTP server entry point (CLI, signals, watchdog)
 ├── server_mac.py             # Backward-compatible shim forwarding to server.py
 ├── backend/                  # Zero-dependency Python 3.10+ backend package
@@ -276,7 +289,6 @@ ai-reading-companion/
 │   ├── create-shortcut.ps1   # Windows "AI Reader" shortcut generator
 │   ├── launch-hidden.vbs     # Windows zero-flash hidden launcher
 │   ├── generate-tauri-icons.py # Icon generator for Tauri bundles
-│   ├── ci/                   # GitHub Actions release workflow template
 │   ├── windows/              # WinRT PDF renderer and System.Speech helpers
 │   └── macos/                # build-desktop.sh, manage-reader.sh, create-app.sh, PDFKit renderer
 ├── assets/                   # App icon (.png / .ico) and README screenshots

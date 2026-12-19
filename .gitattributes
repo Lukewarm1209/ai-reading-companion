@@ -2,3 +2,4 @@
 *.sh text eol=lf
 *.py text eol=lf
 *.jxa text eol=lf
+*.yml text eol=lf

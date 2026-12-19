@@ -1,0 +1,94 @@
+# Cloud build for the AI Reading Companion Tauri v2 desktop app (Windows x64, macOS arm64, macOS x64).
+name: Build Desktop Releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing tag to build and upload assets to (for example v2.1.0). Leave empty for artifacts only."
+        required: false
+        default: ""
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows-x64
+          - os: macos-14
+            label: macOS-arm64
+          - os: macos-15-intel
+            label: macOS-x64
+    runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref }}
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Compute version label
+        shell: bash
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then VER="$RELEASE_TAG"; else VER="dev-${GITHUB_SHA:0:7}"; fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+
+      - name: Build Windows exe and portable zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/build-desktop-win.ps1 -SkipShortcutRefresh
+          New-Item -ItemType Directory -Force dist | Out-Null
+          git archive --format=zip --prefix="AI-Reader-$env:VER/" -o src.zip HEAD
+          Expand-Archive src.zip stage
+          Copy-Item ".runtime/desktop/AI Reader.exe" "stage/AI-Reader-$env:VER/AI Reader.exe"
+          Compress-Archive "stage/AI-Reader-$env:VER" "dist/AI-Reader-$env:VER-Windows-x64-Portable.zip"
+          Copy-Item ".runtime/desktop/AI Reader.exe" "dist/AI-Reader-$env:VER-Windows-x64.exe"
+
+      - name: Build macOS app and DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bash ./scripts/macos/build-desktop.sh --dmg
+          mkdir -p dist
+          mv .runtime/desktop/AI-Reader-macOS.dmg "dist/AI-Reader-$VER-${{ matrix.label }}.dmg"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-reader-${{ matrix.label }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" --title "AI Reading Companion $RELEASE_TAG" --generate-notes || true
+          gh release upload "$RELEASE_TAG" dist/* --clobber
