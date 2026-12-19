@@ -1,4 +1,4 @@
-// Main Application Controller for Economist Gemini Reader & Tutor
+// Main Application Controller for AI Reading Companion
 
 (function () {
   // Application State
@@ -12,6 +12,7 @@
   // Dedicated Bookshelf View & Filter State
   let activeView = "shelf"; // "shelf" | "reader"
   let shelfCategoryFilter = "ALL";
+  let shelfLangFilter = "ALL";
   let shelfIssueFilter = "ALL";
   let shelfStatusFilter = "ALL";
   let shelfSortOrder = "page_asc";
@@ -20,7 +21,26 @@
   let editingCategoryArticleId = null;
   let lastFilteredArticleIds = [];
 
+  const SUPPORTED_LANGUAGES = [
+    { code: "en-GB", shortLabel: "EN-GB", label: "English (UK · 英语)", flag: "🇬🇧", isCjk: false },
+    { code: "en-US", shortLabel: "EN-US", label: "English (US · 美语)", flag: "🇺🇸", isCjk: false },
+    { code: "ja-JP", shortLabel: "JA", label: "日本語 (Japanese · 日语)", flag: "🇯🇵", isCjk: true },
+    { code: "fr-FR", shortLabel: "FR", label: "Français (French · 法语)", flag: "🇫🇷", isCjk: false },
+    { code: "de-DE", shortLabel: "DE", label: "Deutsch (German · 德语)", flag: "🇩🇪", isCjk: false },
+    { code: "es-ES", shortLabel: "ES", label: "Español (Spanish · 西语)", flag: "🇪🇸", isCjk: false },
+    { code: "ko-KR", shortLabel: "KO", label: "한국어 (Korean · 韩语)", flag: "🇰🇷", isCjk: true },
+    { code: "zh-CN", shortLabel: "ZH", label: "中文 (Chinese · 中文)", flag: "🇨🇳", isCjk: true },
+    { code: "it-IT", shortLabel: "IT", label: "Italiano (Italian · 意语)", flag: "🇮🇹", isCjk: false },
+    { code: "pt-BR", shortLabel: "PT", label: "Português (Portuguese · 葡语)", flag: "🇧🇷", isCjk: false },
+    { code: "ru-RU", shortLabel: "RU", label: "Русский (Russian · 俄语)", flag: "🇷🇺", isCjk: false },
+    { code: "ar-SA", shortLabel: "AR", label: "العربية (Arabic · 阿语)", flag: "🇸🇦", isCjk: false },
+  ];
+
   const CANONICAL_CATEGORIES = [
+    { id: "News & Magazines", zh: "新闻与外刊", order: 0 },
+    { id: "Books & Essays", zh: "书籍与随笔", order: 0.2 },
+    { id: "Academic & Papers", zh: "学术与论文", order: 0.4 },
+    { id: "Tech & Engineering", zh: "科技与工程", order: 0.6 },
     { id: "The world this week", zh: "全球本周速览", order: 1 },
     { id: "Leaders", zh: "社论主篇", order: 2 },
     { id: "Letters", zh: "读者来信", order: 3 },
@@ -71,6 +91,7 @@
     shelfSearchInput: document.getElementById("shelfSearchInput"),
     btnClearSearch: document.getElementById("btnClearSearch"),
     shelfIssueSelect: document.getElementById("shelfIssueSelect"),
+    shelfLangSelect: document.getElementById("shelfLangSelect"),
     shelfStatusSelect: document.getElementById("shelfStatusSelect"),
     shelfSortSelect: document.getElementById("shelfSortSelect"),
     btnLayoutGrouped: document.getElementById("btnLayoutGrouped"),
@@ -89,6 +110,7 @@
     catModalArticleTitle: document.getElementById("catModalArticleTitle"),
     selectEditCategory: document.getElementById("selectEditCategory"),
     inputCustomCategory: document.getElementById("inputCustomCategory"),
+    selectEditLang: document.getElementById("selectEditLang"),
     inputEditTags: document.getElementById("inputEditTags"),
     btnSaveCategory: document.getElementById("btnSaveCategory"),
 
@@ -391,28 +413,89 @@
     return src || "未命名来源";
   }
 
-  function getArticleStats(art) {
+  function getLanguageMeta(langCode) {
+    const raw = String(langCode || "en-GB").trim();
+    const exact = SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === raw.toLowerCase());
+    if (exact) return exact;
+    const base = raw.split(/[-_]/)[0].toLowerCase();
+    const byBase = SUPPORTED_LANGUAGES.find((l) => l.code.split("-")[0].toLowerCase() === base);
+    if (byBase) return byBase;
+    return { code: raw || "en-GB", shortLabel: (base || "EN").toUpperCase(), label: raw || "Unknown", flag: "🌐", isCjk: false };
+  }
+
+  function inferLanguageCode(art) {
+    if (art && art.lang && String(art.lang).trim()) {
+      const cleaned = String(art.lang).trim();
+      const matched = SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === cleaned.toLowerCase());
+      return matched ? matched.code : cleaned;
+    }
+    const samples = [String(art?.title || ""), String(art?.subtitle || "")];
+    let collected = 0;
+    for (const p of art?.paragraphs || []) {
+      for (const s of p.sentences || []) {
+        samples.push(String(s.en || ""));
+        collected++;
+        if (collected >= 12) break;
+      }
+      if (collected >= 12) break;
+    }
+    const text = samples.join(" ").trim();
+    if (!text) return "en-GB";
+    // Check scripts in unambiguous order
+    if (/[\u3040-\u30ff]/.test(text)) return "ja-JP";
+    if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text)) return "ko-KR";
+    if (/[\u0400-\u04ff]/.test(text)) return "ru-RU";
+    if (/[\u0600-\u06ff]/.test(text)) return "ar-SA";
+    const cjkChars = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+    const compactLen = text.replace(/\s+/g, "").length || 1;
+    if (cjkChars / compactLen > 0.25) return "zh-CN";
+    // Score common function words & diacritics so English proper nouns (e.g. "de", "El Niño", "die") never trigger false positives
+    const countHits = (re) => (text.match(re) || []).length;
+    const enScore = countHits(/\b(the|and|of|to|in|that|is|for|with|was|are|have|from|this|but|they|which|their|will|would)\b/gi);
+    const deScore = countHits(/\b(der|das|und|ist|nicht|ein|eine|sich|mit|für|von|auf|den|dem|zu|auch|als)\b/gi) + (/[äöüß]/.test(text) ? 1 : 0);
+    const esScore = countHits(/\b(el|la|los|las|que|por|con|para|una|del|en|es|se|como|más|pero|sus)\b/gi) + (/[ñ¿¡]/.test(text) ? 2 : 0);
+    const frScore = countHits(/\b(le|les|des|est|une|dans|pour|pas|que|qui|sur|avec|plus|par|son|aux|ces)\b/gi) + (/[œæçêëîïôùûàè]/.test(text) ? 1 : 0);
+    const candidates = [
+      { code: "de-DE", score: deScore },
+      { code: "es-ES", score: esScore },
+      { code: "fr-FR", score: frScore },
+    ].sort((a, b) => b.score - a.score);
+    if (candidates[0].score >= 3 && candidates[0].score > enScore) {
+      return candidates[0].code;
+    }
+    return "en-GB";
+  }
+
+  function getArticleStats(art, langCode) {
+    const meta = getLanguageMeta(langCode || art?.lang);
     let sentCount = 0;
-    let wordCount = 0;
+    let unitCount = 0;
     for (const p of art.paragraphs || []) {
       for (const s of p.sentences || []) {
         sentCount++;
-        const words = String(s.en || "").trim().split(/\s+/).filter(Boolean);
-        wordCount += words.length;
+        const txt = String(s.en || "").trim();
+        if (meta.isCjk) {
+          unitCount += txt.replace(/[\s\p{P}\p{S}]/gu, "").length;
+        } else {
+          unitCount += txt.split(/\s+/).filter(Boolean).length;
+        }
       }
     }
-    return { sentCount, wordCount };
+    const lengthLabel = meta.isCjk ? `~${unitCount} 字` : `~${unitCount} 词`;
+    return { sentCount, wordCount: unitCount, lengthLabel };
   }
 
   function normalizeArticleRecord(art) {
+    art.lang = inferLanguageCode(art);
     art.category = inferCanonicalCategory(art);
     art.pageNumber = inferPageNumber(art);
     art.issueTitle = inferIssueLabel(art);
     if (!Array.isArray(art.tags)) art.tags = [];
     if (!Array.isArray(art.chatHistory)) art.chatHistory = [];
-    const stats = getArticleStats(art);
+    const stats = getArticleStats(art, art.lang);
     art._sentCount = stats.sentCount;
     art._wordCount = stats.wordCount;
+    art._lengthLabel = stats.lengthLabel;
     return art;
   }
 
@@ -427,6 +510,27 @@
     if (el.btnNavReader) el.btnNavReader.classList.toggle("active", activeView === "reader");
     if (activeView === "shelf") {
       renderArticleShelf();
+    }
+  }
+
+  function populateLangSelectOptions() {
+    if (!el.shelfLangSelect) return;
+    const langs = Array.from(new Set(articles.map((a) => a.lang || "en-GB")));
+    const prev = shelfLangFilter;
+    el.shelfLangSelect.innerHTML =
+      `<option value="ALL">全部语种 (${articles.length} 篇)</option>` +
+      langs
+        .map((code) => {
+          const meta = getLanguageMeta(code);
+          const cnt = articles.filter((a) => (a.lang || "en-GB") === code).length;
+          return `<option value="${escapeHtml(code)}">${escapeHtml(meta.flag)} ${escapeHtml(meta.shortLabel)} · ${escapeHtml(meta.label.split(" (")[0])} (${cnt})</option>`;
+        })
+        .join("");
+    if (langs.includes(prev)) {
+      el.shelfLangSelect.value = prev;
+    } else {
+      shelfLangFilter = "ALL";
+      el.shelfLangSelect.value = "ALL";
     }
   }
 
@@ -494,6 +598,7 @@
   function renderArticleShelf() {
     articles.forEach(normalizeArticleRecord);
     if (el.navShelfCount) el.navShelfCount.textContent = String(articles.length);
+    populateLangSelectOptions();
     populateIssueSelectOptions();
 
     const qLower = shelfSearchQuery.trim().toLowerCase();
@@ -501,11 +606,12 @@
       el.btnClearSearch.classList.toggle("hidden", !qLower);
     }
 
-    // 1. Pre-filter by Issue, Status, and Search Query so category rail shows live counts!
+    // 1. Pre-filter by Language, Issue, Status, and Search Query so category rail shows live counts
     const baseFiltered = [];
     const matchZones = new Map();
 
     for (const art of articles) {
+      if (shelfLangFilter !== "ALL" && (art.lang || "en-GB") !== shelfLangFilter) continue;
       if (shelfIssueFilter !== "ALL" && art.issueTitle !== shelfIssueFilter) continue;
       if (shelfStatusFilter === "unread" && art.studyStatus === "done") continue;
       if (shelfStatusFilter === "done" && art.studyStatus !== "done") continue;
@@ -597,13 +703,16 @@
     const totalDone = articles.filter((a) => a.studyStatus === "done").length;
     const hasFilter =
       shelfCategoryFilter !== "ALL" ||
+      shelfLangFilter !== "ALL" ||
       shelfIssueFilter !== "ALL" ||
       shelfStatusFilter !== "ALL" ||
       Boolean(qLower);
 
     if (el.shelfStatsSummary) {
+      const langMeta = shelfLangFilter !== "ALL" ? getLanguageMeta(shelfLangFilter) : null;
       el.shelfStatsSummary.innerHTML =
         `当前显示 <strong>${finalArticles.length}</strong> 篇` +
+        (langMeta ? ` · 语种：<strong>${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</strong>` : "") +
         (shelfCategoryFilter !== "ALL" ? ` · 栏目：<strong>${escapeHtml(shelfCategoryFilter)}</strong>` : "") +
         (qLower ? ` · 搜寻词：<strong>"${escapeHtml(shelfSearchQuery.trim())}"</strong>` : "") +
         ` <span class="muted-small">（书架总计 ${articles.length} 篇 · 覆盖 ${orderedCats.length} 个分类 · 已精读 ${totalDone} 篇）</span>`;
@@ -634,9 +743,11 @@
         ...(art.vocabulary || []).slice(0, 2).map((v) => v.word),
       ].filter(Boolean);
 
+      const langMeta = getLanguageMeta(art.lang);
       return `
         <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""}" data-card-id="${escapeHtml(art.id)}">
           <div class="shelf-card-badges">
+            <span class="badge-lang">${escapeHtml(langMeta.flag)} ${escapeHtml(langMeta.shortLabel)}</span>
             <span class="badge-cat">${escapeHtml(art.category)}</span>
             ${art.pageRange ? `<span class="badge-page">${escapeHtml(art.pageRange)}</span>` : ""}
             ${isDone ? `<span class="badge-done">✓ 已精读</span>` : ""}
@@ -655,7 +766,7 @@
               : ""
           }
           <div class="shelf-card-footer">
-            <span class="shelf-card-meta">${art._sentCount} 句 · ~${art._wordCount} 词</span>
+            <span class="shelf-card-meta">${art._sentCount} 句 · ${escapeHtml(art._lengthLabel || `~${art._wordCount} 词`)}</span>
             <div class="shelf-card-actions">
               <button class="btn btn-primary btn-sm" data-open-read="${escapeHtml(art.id)}">📖 精读</button>
               <button class="btn-mini" data-edit-cat="${escapeHtml(art.id)}" title="修改此文章分类与标签">🏷️ 分类</button>
@@ -777,6 +888,17 @@
       el.selectEditCategory.value = "Demo / Custom";
       el.inputCustomCategory.value = art.category || "";
     }
+    if (el.selectEditLang) {
+      const currentLang = art.lang || inferLanguageCode(art);
+      const hasPreset = SUPPORTED_LANGUAGES.some((l) => l.code === currentLang);
+      const optionsHtml = SUPPORTED_LANGUAGES.map(
+        (l) => `<option value="${escapeHtml(l.code)}">${escapeHtml(l.flag)} ${escapeHtml(l.label)}</option>`
+      ).join("");
+      el.selectEditLang.innerHTML = hasPreset
+        ? optionsHtml
+        : `<option value="${escapeHtml(currentLang)}">🌐 ${escapeHtml(currentLang)}</option>` + optionsHtml;
+      el.selectEditLang.value = currentLang;
+    }
     el.inputEditTags.value = (art.tags || []).join(", ");
     openModal("categoryModal");
   }
@@ -844,7 +966,7 @@
       currentArticle.vocabulary && currentArticle.vocabulary.length > 0
         ? `
       <div class="ed-vocab-section">
-        <div class="ed-vocab-heading">📌 Gemini 提炼的《经济学人》地道表达与句法亮点</div>
+        <div class="ed-vocab-heading">📌 AI 提炼的地道表达与句法亮点</div>
         <div class="vocab-cards-grid">
           ${currentArticle.vocabulary
             .map(
@@ -869,15 +991,19 @@
     `
         : "";
 
+    const readerLangMeta = getLanguageMeta(currentArticle.lang);
     el.articleContainer.innerHTML = `
       <div class="ed-top-rule"></div>
-      <div class="ed-section">${escapeHtml(currentArticle.section || "The Economist")}</div>
+      <div class="ed-section">
+        <span>${escapeHtml(currentArticle.section || "Article")}</span>
+        <span class="badge-lang">${escapeHtml(readerLangMeta.flag)} ${escapeHtml(readerLangMeta.shortLabel)}</span>
+      </div>
       <h1 class="ed-title">${escapeHtml(currentArticle.title)}</h1>
       ${currentArticle.subtitle ? `<p class="ed-subtitle">${escapeHtml(currentArticle.subtitle)}</p>` : ""}
       ${
         currentArticle.summary_zh
           ? `<div class="ed-summary-box">
-               <div class="ed-summary-title">📖 中文背景导读（Gemini 解析生成）</div>
+               <div class="ed-summary-title">📖 中文背景导读</div>
                <div>${escapeHtml(currentArticle.summary_zh)}</div>
              </div>`
           : ""
@@ -996,36 +1122,42 @@
     }
   }
 
-  function pickPreferredBrowserVoice(voices, preferChinese) {
+  const NEURAL_VOICE_RE =
+    /Natural|Online|Google|Nanami|Keita|Denise|Henri|Katja|Conrad|Elvira|SunHi|Sonia|Ryan|Libby|Xiaoxiao|Yunxi|Aria|Jenny|Isabella|Camille|Helena|Paulo/i;
+
+  function pickPreferredBrowserVoice(voices, targetLang) {
     if (!voices || !voices.length) return null;
-    if (preferChinese) {
-      return (
-        voices.find((v) => /zh/i.test(v.lang) && /Natural|Online|Google|Xiaoxiao/i.test(v.name)) ||
-        voices.find((v) => /zh/i.test(v.lang)) ||
-        voices[0]
-      );
-    }
+    const norm = String(
+      typeof targetLang === "boolean" ? (targetLang ? "zh-CN" : "en-GB") : targetLang || "en-GB"
+    ).trim();
+    const base = norm.split(/[-_]/)[0].toLowerCase();
+    const exactMatch = (v) => String(v.lang || "").replace("_", "-").toLowerCase() === norm.toLowerCase();
+    const baseMatch = (v) => String(v.lang || "").split(/[-_]/)[0].toLowerCase() === base;
+
     return (
-      voices.find((v) => /en-GB/i.test(v.lang) && /Natural|Online|Google|Sonia|Ryan|Libby/i.test(v.name)) ||
-      voices.find((v) => /en-GB/i.test(v.lang)) ||
-      voices.find((v) => /^en/i.test(v.lang) && /Natural|Online|Google/i.test(v.name)) ||
-      voices.find((v) => /^en/i.test(v.lang)) ||
+      voices.find((v) => exactMatch(v) && NEURAL_VOICE_RE.test(v.name)) ||
+      voices.find((v) => exactMatch(v)) ||
+      voices.find((v) => baseMatch(v) && NEURAL_VOICE_RE.test(v.name)) ||
+      voices.find((v) => baseMatch(v)) ||
       voices[0]
     );
   }
 
-  async function speakViaLocalEngine(targetAudioEl, text, rate, preferChinese, myToken, onEnded, onError) {
+  async function speakViaLocalEngine(targetAudioEl, text, rate, targetLang, myToken, onEnded, onError) {
+    const langCode = String(
+      typeof targetLang === "boolean" ? (targetLang ? "zh-CN" : "en-GB") : targetLang || "en-GB"
+    ).trim();
     const voices =
       !navigator.webdriver && window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
     if (voices.length > 0) {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
-      const chosenVoice = pickPreferredBrowserVoice(voices, preferChinese);
+      const chosenVoice = pickPreferredBrowserVoice(voices, langCode);
       if (chosenVoice) {
         utter.voice = chosenVoice;
         utter.lang = chosenVoice.lang;
       } else {
-        utter.lang = preferChinese ? "zh-CN" : "en-GB";
+        utter.lang = langCode;
       }
       utter.rate = rate || 1.0;
       utter.onend = () => {
@@ -1045,7 +1177,7 @@
       const res = await fetch("/api/local-tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, preferChinese: Boolean(preferChinese) }),
+        body: JSON.stringify({ text, lang: langCode, preferChinese: langCode.toLowerCase().startsWith("zh") }),
       });
       if (!res.ok) throw new Error("本地语音服务返回 HTTP " + res.status);
       const blob = await res.blob();
@@ -1125,9 +1257,12 @@
       }
     };
 
+    const articleLang = currentArticle?.lang || "en-GB";
+    const articleLangMeta = getLanguageMeta(articleLang);
+
     if (useLocal) {
-      el.ttsStatusText.textContent = `🔊 免Key本地语音朗读第 ${idx + 1}/${flatSentences.length} 句`;
-      await speakViaLocalEngine(articleAudio, sent.en, rate, false, myToken, handleSentenceFinished, (err) => {
+      el.ttsStatusText.textContent = `🔊 免Key朗读 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${flatSentences.length} 句`;
+      await speakViaLocalEngine(articleAudio, sent.en, rate, articleLang, myToken, handleSentenceFinished, (err) => {
         if (myToken !== playbackSessionToken) return;
         isPlayingArticle = false;
         updatePlayButtonUI();
@@ -1138,8 +1273,8 @@
     }
 
     if (engineMode === "auto" && Date.now() < geminiTtsCooldownUntil) {
-      el.ttsStatusText.textContent = `🔊 免Key本地英音续播第 ${idx + 1}/${flatSentences.length} 句（Gemini 额度冷却中）`;
-      await speakViaLocalEngine(articleAudio, sent.en, rate, false, myToken, handleSentenceFinished, (err) => {
+      el.ttsStatusText.textContent = `🔊 免Key续播 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${flatSentences.length} 句（Gemini 额度冷却中）`;
+      await speakViaLocalEngine(articleAudio, sent.en, rate, articleLang, myToken, handleSentenceFinished, (err) => {
         if (myToken !== playbackSessionToken) return;
         isPlayingArticle = false;
         updatePlayButtonUI();
@@ -1251,12 +1386,12 @@
       } else {
         showToast(err.message, 5500);
       }
-      // In "auto" mode, seamlessly fall back to local WAV / browser British TTS so reading continues!
+      // In "auto" mode, seamlessly fall back to local WAV / browser multilingual TTS so reading continues
       if (engineMode === "auto") {
         el.ttsStatusText.textContent = isQuotaErr
-          ? `⚠️ Gemini 额度受限，已自动切至免Key英音读第 ${idx + 1} 句`
-          : `⚠️ Gemini TTS 受限，已自动切至本地语音读第 ${idx + 1} 句`;
-        await speakViaLocalEngine(articleAudio, sent.en, rate, false, myToken, handleSentenceFinished, () => {
+          ? `⚠️ Gemini 额度受限，已自动切至免Key语音 (${articleLangMeta.shortLabel}) 读第 ${idx + 1} 句`
+          : `⚠️ Gemini TTS 受限，已自动切至本地语音 (${articleLangMeta.shortLabel}) 读第 ${idx + 1} 句`;
+        await speakViaLocalEngine(articleAudio, sent.en, rate, articleLang, myToken, handleSentenceFinished, () => {
           isPlayingArticle = false;
           updatePlayButtonUI();
         });
@@ -1279,14 +1414,19 @@
       isPlayingArticle = false;
       updatePlayButtonUI();
 
+      const articleLang = currentArticle?.lang || "en-GB";
+      const hasChinese = /[\u4e00-\u9fa5]/.test(text);
+      const snippetLang = isTutorReply ? (hasChinese ? "zh-CN" : articleLang) : articleLang;
+
       if (useLocal) {
-        const hasChinese = /[\u4e00-\u9fa5]/.test(text);
-        el.ttsStatusText.textContent = isTutorReply ? "🎓 外教本地语音解答中…" : "🔊 免Key朗读所选词句…";
+        el.ttsStatusText.textContent = isTutorReply
+          ? "🎓 外教本地语音解答中…"
+          : `🔊 免Key朗读 (${getLanguageMeta(snippetLang).shortLabel})…`;
         await speakViaLocalEngine(
           tutorAudio,
           text,
           1.0,
-          hasChinese,
+          snippetLang,
           playbackSessionToken,
           () => {
             el.ttsStatusText.textContent = "语音播放完毕";
@@ -1309,8 +1449,10 @@
     } catch (err) {
       showToast("Gemini 语音失败: " + err.message, 5000);
       if (engineMode === "auto") {
+        const articleLang = currentArticle?.lang || "en-GB";
         const hasChinese = /[\u4e00-\u9fa5]/.test(text);
-        await speakViaLocalEngine(tutorAudio, text, 1.0, hasChinese, playbackSessionToken, () => {}, () => {});
+        const snippetLang = isTutorReply ? (hasChinese ? "zh-CN" : articleLang) : articleLang;
+        await speakViaLocalEngine(tutorAudio, text, 1.0, snippetLang, playbackSessionToken, () => {}, () => {});
       }
     }
   }
@@ -1381,7 +1523,7 @@
         });
       } else if (action === "vocab") {
         submitTutorQuestion({
-          questionText: `请详细讲解 "${phrase}" 在《经济学人》这段语境中的精准含义、隐喻用法及常见搭配。`,
+          questionText: `请详细讲解 "${phrase}" 在当前语境中的精准含义、读音/词形变化、引申用法及常见搭配。`,
           mode: "vocab",
         });
       } else if (action === "speak") {
@@ -1827,18 +1969,22 @@
         for (const art of extractedArticles) {
           if (!art.paragraphs || art.paragraphs.length === 0) continue;
           const record = {
-            id: "econ_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+            id: "doc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
             sourceFile: loadedPdfInfo.fileName,
             pageRange: label,
             createdAt: new Date().toISOString(),
-            section: art.section || "The Economist",
+            lang: art.lang || "",
+            category: art.category || "",
+            section: art.section || "Article",
             title: art.title || `Untitled (${label})`,
             subtitle: art.subtitle || "",
             summary_zh: art.summary_zh || "",
+            tags: Array.isArray(art.tags) ? art.tags : [],
             paragraphs: art.paragraphs,
             vocabulary: art.vocabulary || [],
             chatHistory: [],
           };
+          normalizeArticleRecord(record);
           await saveArticleToDisk(record);
           articles.unshift(record);
           newlyCreatedArticles.push(record);
@@ -1945,6 +2091,12 @@
         renderArticleShelf();
       });
     }
+    if (el.shelfLangSelect) {
+      el.shelfLangSelect.addEventListener("change", () => {
+        shelfLangFilter = el.shelfLangSelect.value;
+        renderArticleShelf();
+      });
+    }
     if (el.shelfIssueSelect) {
       el.shelfIssueSelect.addEventListener("change", () => {
         shelfIssueFilter = el.shelfIssueSelect.value;
@@ -1982,10 +2134,12 @@
     if (el.btnResetFilters) {
       el.btnResetFilters.addEventListener("click", () => {
         shelfCategoryFilter = "ALL";
+        shelfLangFilter = "ALL";
         shelfIssueFilter = "ALL";
         shelfStatusFilter = "ALL";
         shelfSearchQuery = "";
         if (el.shelfSearchInput) el.shelfSearchInput.value = "";
+        if (el.shelfLangSelect) el.shelfLangSelect.value = "ALL";
         if (el.shelfIssueSelect) el.shelfIssueSelect.value = "ALL";
         if (el.shelfStatusSelect) el.shelfStatusSelect.value = "ALL";
         renderArticleShelf();
@@ -1997,16 +2151,20 @@
         if (!art) return;
         const customCat = el.inputCustomCategory.value.trim();
         art.category = customCat || el.selectEditCategory.value || "Demo / Custom";
+        if (el.selectEditLang && el.selectEditLang.value) {
+          art.lang = el.selectEditLang.value;
+        }
         art.tags = el.inputEditTags.value
           .replace(/，/g, ",")
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean);
+        normalizeArticleRecord(art);
         await saveArticleToDisk(art);
         closeModal("categoryModal");
         renderArticleShelf();
         if (currentArticle && currentArticle.id === art.id) renderCurrentArticleBody();
-        showToast(`✅ 已更新《${art.title}》的分类为：${art.category}`);
+        showToast(`✅ 已更新《${art.title}》的分类/语种/标签`);
       });
     }
     if (el.btnToggleArticleDone) {
@@ -2081,9 +2239,9 @@
       chip.addEventListener("click", () => {
         const mode = chip.getAttribute("data-mode");
         const labels = {
-          grammar: "请拆解当前句子的语法主干、从句/非谓语结构与修辞特点。",
+          grammar: "请按当前文章语种拆解这句话的语法结构、核心成分与表达亮点。",
           meaning: "请结合全文背景解释这句话的深层含义与作者态度。",
-          vocab: "请提炼这句话里的经济学人地道词汇/短语搭配，并给仿写例句。",
+          vocab: "请提炼这句话里的核心词汇/短语搭配与读音变化，并给仿写例句。",
         };
         submitTutorQuestion({ questionText: labels[mode], mode, autoSpeak: false });
       });
@@ -2266,26 +2424,30 @@
       if (!requireApiKeyOrOpenSettings()) return;
       const raw = el.rawTextInput.value.trim();
       if (raw.length < 30) {
-        showToast("请粘贴至少一段英文文章内容");
+        showToast("请粘贴至少一段文章正文");
         return;
       }
       el.btnStartTextParse.disabled = true;
-      el.rawParseStatus.textContent = "Gemini 正在分句、翻译并提炼核心词汇…";
+      el.rawParseStatus.textContent = "正在自动识别语种、分句翻译并提炼核心词汇…";
       try {
         const art = await window.GeminiService.parseRawTextArticle(raw, el.rawTitleInput.value.trim());
         const record = {
-          id: "econ_txt_" + Date.now(),
+          id: "doc_txt_" + Date.now(),
           sourceFile: "Pasted Text",
           pageRange: "Text",
           createdAt: new Date().toISOString(),
-          section: art.section || "The Economist",
-          title: art.title || el.rawTitleInput.value.trim() || "Custom English Article",
+          lang: art.lang || "",
+          category: art.category || "",
+          section: art.section || "Article",
+          title: art.title || el.rawTitleInput.value.trim() || "Custom Article",
           subtitle: art.subtitle || "",
           summary_zh: art.summary_zh || "",
+          tags: Array.isArray(art.tags) ? art.tags : [],
           paragraphs: art.paragraphs || [],
           vocabulary: art.vocabulary || [],
           chatHistory: [],
         };
+        normalizeArticleRecord(record);
         await saveArticleToDisk(record);
         articles.unshift(record);
         el.rawTextInput.value = "";
@@ -2293,7 +2455,7 @@
         el.rawParseStatus.textContent = "";
         closeModal("importModal");
         selectArticle(record.id, true);
-        showToast("🎉 英文文章解析完成！");
+        showToast(`🎉 文章解析完成！（识别语种：${getLanguageMeta(record.lang).shortLabel}）`);
       } catch (err) {
         el.rawParseStatus.textContent = "解析失败: " + err.message;
       } finally {
@@ -2333,20 +2495,20 @@
             .join("\t")
         )
         .join("\n");
-      downloadBlobFile("economist_vocab_anki.tsv", tsv, "text/tab-separated-values;charset=utf-8");
+      downloadBlobFile("reading_vocab_anki.tsv", tsv, "text/tab-separated-values;charset=utf-8");
     });
 
     el.btnExportMd.addEventListener("click", () => {
       if (!vocabList.length) return showToast("生词本为空");
       const md =
-        "# 《经济学人》精读生词与长难句笔记\n\n" +
+        "# 多语种精读生词与长难句笔记\n\n" +
         vocabList
           .map(
             (v, i) =>
               `### ${i + 1}. ${v.word}\n- **释义/用法**：${v.meaning_zh}\n- **原句**：*${v.source_sentence}*\n- **来源**：${v.article_title}\n`
           )
           .join("\n");
-      downloadBlobFile("economist_vocab_notes.md", md, "text/markdown;charset=utf-8");
+      downloadBlobFile("reading_vocab_notes.md", md, "text/markdown;charset=utf-8");
     });
   }
 

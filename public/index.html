@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>The Economist · Gemini 智能伴读与语法精讲台</title>
+  <title>AI Reading Companion · 多语种智能伴读与精讲台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <!-- Top Header -->
   <header class="topbar">
     <div class="brand">
-      <div class="economist-badge">The Economist</div>
+      <div class="economist-badge">AI Reader</div>
       <div class="topbar-nav">
         <button id="btnNavShelf" class="nav-view-btn active" title="管理全刊分类书架与搜索筛选">
           <span>📚 已解析文章书架</span>
@@ -27,7 +27,7 @@
       <button id="btnOpenExternal" class="btn btn-outline" title="在系统 Chrome/Edge 浏览器中打开以获得扬声器声音与麦克风权限">
         <span>🌐 在系统浏览器打开</span>
       </button>
-      <button id="btnImportPdf" class="btn btn-primary" title="导入本地经济学人 PDF 或英文文章">
+      <button id="btnImportPdf" class="btn btn-primary" title="导入本地多语种 PDF 或粘贴文章">
         <span>＋ 导入 PDF 刊物</span>
       </button>
       <button id="btnVocabDrawer" class="btn btn-ghost" title="查看收藏的生词与句型">
@@ -68,7 +68,7 @@
             <input
               type="text"
               id="shelfSearchInput"
-              placeholder="搜寻标题、中文导读、英文原句、地道词汇或主题标签（例如 China, AI, Buffett, tariff, housing, 倒装）…"
+              placeholder="搜寻标题、中文导读、外语原句、地道词汇或主题标签（支持 EN / JA / FR / DE / ES / KO / ZH 等）…"
             />
             <button id="btnClearSearch" class="search-clear hidden" title="清空搜寻词">×</button>
           </div>
@@ -76,6 +76,13 @@
 
         <div class="shelf-filters-row">
           <div class="shelf-filter-group">
+            <label class="speed-label">
+              <span>语种</span>
+              <select id="shelfLangSelect">
+                <option value="ALL">全部语种</option>
+              </select>
+            </label>
+
             <label class="speed-label">
               <span>期刊</span>
               <select id="shelfIssueSelect">
@@ -141,9 +148,9 @@
           <label class="speed-label" title="选择朗读引擎（推荐免Key无限英音，或在Gemini超额时自动平滑切换）">
             <span>语音</span>
             <select id="selectTtsEngine">
-              <option value="browser" selected>免Key无限英音 (推荐Edge自然英音)</option>
-              <option value="auto">智能 (Gemini按段省额度 / 超额自动免Key)</option>
-              <option value="gemini">仅用 Gemini TTS (按段省80%额度)</option>
+              <option value="browser" selected>免Key多语种自然朗读 (推荐Edge)</option>
+              <option value="auto">智能 (Gemini按段 / 超额免Key多语种)</option>
+              <option value="gemini">仅用 Gemini TTS (多语种按段)</option>
             </select>
           </label>
           <label class="speed-label" title="朗读播放倍速">
@@ -187,7 +194,7 @@
           <span class="anchor-tag">📍 当前锚定句 <span id="anchorIndexLabel">#1</span></span>
           <button id="btnPlayAnchor" class="btn-mini" title="用 Gemini TTS 单独朗读此句">🔊 读此句</button>
         </div>
-        <div id="anchorSentenceText" class="anchor-text">点击左侧任意英语句子即可锚定提问上下文</div>
+        <div id="anchorSentenceText" class="anchor-text">点击左侧任意原语句子即可锚定提问上下文</div>
         <div id="selectedPhraseRow" class="selected-phrase-row hidden">
           <span>划选片段：</span>
           <strong id="selectedPhraseText"></strong>
@@ -219,7 +226,7 @@
         <!-- Live Recording Meter (shown while recording) -->
         <div id="recordingBar" class="recording-bar hidden">
           <div class="rec-dot"></div>
-          <span class="rec-hint">正在聆听（中英文均可提问）… 讲完再点一次发送</span>
+          <span class="rec-hint">正在聆听（中文/英文/原文语种均可）… 讲完再点一次发送</span>
           <div class="meter-track"><div id="meterFill" class="meter-fill"></div></div>
           <button id="btnCancelRec" class="btn-mini-cancel">取消</button>
         </div>
@@ -249,13 +256,13 @@
   <div id="importModal" class="modal-backdrop hidden">
     <div class="modal modal-large">
       <div class="modal-header">
-        <h3>📄 导入《经济学人》PDF 刊物或文章</h3>
+        <h3>📄 导入多语种 PDF 文档或文章</h3>
         <button class="modal-close" data-close-modal="importModal">×</button>
       </div>
 
       <div class="modal-tabs">
         <button class="tab-btn active" data-import-tab="pdf">PDF 视觉多栏智能解析（推荐）</button>
-        <button class="tab-btn" data-import-tab="text">粘贴纯英文文章解析</button>
+        <button class="tab-btn" data-import-tab="text">粘贴任意语种正文解析</button>
       </div>
 
       <!-- Tab A: PDF Import -->
@@ -264,8 +271,8 @@
         <div id="pdfDropZone" class="drop-zone">
           <input type="file" id="pdfFileInput" accept="application/pdf,.pdf" class="hidden" />
           <div class="drop-icon">📰</div>
-          <div class="drop-title">点击选择或拖拽《经济学人》PDF 到此处</div>
-          <div class="drop-hint">支持整期周刊（80~100页）或单篇导出 PDF · Gemini 自动还原双栏/三栏排版并剔除广告</div>
+          <div class="drop-title">点击选择或拖拽任意语种 PDF 到此处</div>
+          <div class="drop-hint">支持英 / 日 / 法 / 德 / 西 / 韩 / 中等多语种期刊、书籍与论文 · 自动识别语种、还原多栏排版并剔除广告</div>
         </div>
 
         <div id="pdfWorkspace" class="pdf-workspace hidden">
@@ -318,12 +325,12 @@
           <input type="text" id="rawTitleInput" placeholder="例如: The Productivity Paradox" />
         </label>
         <label class="form-field">
-          <span>粘贴英文正文</span>
-          <textarea id="rawTextInput" rows="10" placeholder="将合法订阅或复制的经济学人英文全文粘贴到这里…"></textarea>
+          <span>粘贴任意语种正文（自动识别 EN / JA / FR / DE / ES / KO / ZH 等）</span>
+          <textarea id="rawTextInput" rows="10" placeholder="将合法获取的外刊、书籍、新闻或论文全文（英语、日语、法语、德语、西语、韩语、中文等）粘贴到这里…"></textarea>
         </label>
         <div class="modal-footer">
           <span id="rawParseStatus" class="muted-small"></span>
-          <button id="btnStartTextParse" class="btn btn-primary">✨ Gemini 分句与精读解析</button>
+          <button id="btnStartTextParse" class="btn btn-primary">✨ 自动识别语种并分句解析</button>
         </div>
       </div>
     </div>
@@ -452,14 +459,14 @@
   <div id="vocabModal" class="modal-backdrop hidden">
     <div class="modal modal-large">
       <div class="modal-header">
-        <h3>📓 经济学人生词与长难句笔记本</h3>
+        <h3>📓 多语种生词与长难句笔记本</h3>
         <button class="modal-close" data-close-modal="vocabModal">×</button>
       </div>
       <div class="modal-body">
         <div class="vocab-toolbar">
           <span id="vocabTotalInfo" class="muted-small">共 0 条收藏</span>
           <div class="vocab-export-btns">
-            <button id="btnExportAnki" class="btn btn-outline btn-sm">📥 导出 Anki 卡片 (.tsv)</button>
+            <button class="btn btn-outline btn-sm" id="btnExportAnki">📥 导出 Anki 卡片 (.tsv)</button>
             <button id="btnExportMd" class="btn btn-outline btn-sm">📝 导出 Markdown 笔记 (.md)</button>
           </div>
         </div>
@@ -484,6 +491,10 @@
         <label class="form-field">
           <span>或输入自定义分类名称（填写后优先使用自定义分类）</span>
           <input type="text" id="inputCustomCategory" placeholder="留空则使用上方下拉选择的标准分类" />
+        </label>
+        <label class="form-field">
+          <span>文档语种（用于匹配母语朗读与语法外教）</span>
+          <select id="selectEditLang"></select>
         </label>
         <label class="form-field">
           <span>主题标签（用逗号分隔，便于书架检索筛选）</span>

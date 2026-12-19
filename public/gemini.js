@@ -1,8 +1,8 @@
-// Gemini API Client:
-// 1. PDF Multimodal Layout & Sentence Parser (gemini-2.5-flash / gemini-2.5-pro)
-// 2. Table of Contents (TOC) Scanner for full issues
-// 3. Gemini Native TTS (gemini-2.5-flash-preview-tts) with PCM->WAV header wrapping & local disk cache
-// 4. Context-Aware Text & Multimodal Voice Interruption Q&A (Grammar + Content + Spoken Teacher Reply)
+// AI Client:
+// 1. Multilingual PDF Layout & Sentence Parser (Antigravity Ultra / Gemini API)
+// 2. Table of Contents (TOC) Scanner for full issues/books/papers
+// 3. Gemini Native TTS (gemini-3.8-flash-lite-tts / 3.8-flash-tts) with PCM->WAV wrapping & local disk cache
+// 4. Context-Aware Multilingual Text & Voice Interruption Q&A (Grammar + Content + Spoken Tutor Reply)
 
 window.GeminiService = (function () {
   const STORAGE_KEY = "economist_gemini_settings_v1";
@@ -280,17 +280,18 @@ window.GeminiService = (function () {
     return `文本模型 (${activeText}: ${textReply}) 与语音模型 (${finalSettings.ttsModel}) 均测试成功！`;
   }
 
-  // Scan Table of Contents from early PDF pages
+  // Scan Table of Contents from early PDF pages (any language)
   async function scanTableOfContents(inlineParts) {
     const s = ensureApiKey();
-    const prompt = `You are inspecting pages from The Economist magazine (likely Table of Contents / Contents pages).
-Extract a clean JSON list of articles listed on these pages so the reader can pick which pages to parse.
+    const prompt = `You are inspecting pages from a multilingual PDF publication (magazine, book, journal, or paper — likely Table of Contents / Contents pages).
+Auto-detect the primary BCP-47 language code ("lang", e.g. "en-GB", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN") and extract a clean JSON list of articles or chapters listed on these pages so the reader can pick which pages to parse.
 If printed page numbers appear, return them accurately.`;
 
     const schema = {
       type: "OBJECT",
       properties: {
         issue_date_or_title: { type: "STRING" },
+        lang: { type: "STRING" },
         items: {
           type: "ARRAY",
           items: {
@@ -319,18 +320,20 @@ If printed page numbers appear, return them accurately.`;
     return JSON.parse(extractTextFromResponse(data));
   }
 
-  // Parse multi-column Economist PDF pages into structured sentence-indexed articles
+  // Parse multi-column PDF pages in any language into structured sentence-indexed articles
+  // Function name retained for backward compatibility.
   async function parseEconomistPages(inlineParts, pageRangeLabel) {
     const s = ensureApiKey();
-    const systemPrompt = `You are an expert editorial typesetter and English reading tutor specializing in The Economist magazine.
-Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL editorial articles in exact reading order:
-1. Reconstruct multi-column layouts (2-column or 3-column) faithfully without scrambling columns or breaking hyphenated words across line wraps.
-2. EXCLUDE full-page advertisements, running page headers/footers, page numbers, subscription promos, and isolated chart axis numbers. (Brief informative photo/chart captions may be omitted so the prose reads smoothly aloud.)
-3. Preserve every sentence of the article body VERBATIM in English ("en"). Do NOT summarize or skip body paragraphs!
-4. Split each paragraph cleanly into individual sentences ("sentences"). For each sentence, provide:
-   - "en": exact original English sentence from the magazine
-   - "zh": fluent, accurate Chinese translation for study reference
-5. Provide "summary_zh" (concise 2-3 sentence Chinese background & core thesis summary) and 4-8 high-value "vocabulary" items (idioms, puns, allusions, advanced collocations, or inversion structures from the article, with IPA phonetic, Chinese meaning in context, and Economist stylistic note).`;
+    const systemPrompt = `You are an expert multilingual editorial typesetter and reading tutor. The PDF may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.) and may be a magazine, book, journal, or academic paper.
+Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL editorial articles/sections in exact reading order:
+1. Auto-detect each article's BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN", "it-IT", "pt-BR", "ru-RU").
+2. Reconstruct multi-column layouts (2-column or 3-column) faithfully without scrambling columns or breaking hyphenated words across line wraps.
+3. EXCLUDE full-page advertisements, running page headers/footers, page numbers, subscription promos, and isolated chart axis numbers. (Brief informative photo/chart captions may be omitted so the prose reads smoothly aloud.)
+4. Preserve every sentence of the article body VERBATIM in its ORIGINAL language inside "en" (regardless of language). Do NOT translate, summarize, or skip body paragraphs!
+5. Split each paragraph cleanly into individual sentences ("sentences"). For each sentence, provide:
+   - "en": exact original source-language sentence from the document
+   - "zh": fluent, accurate Chinese translation (or a concise plain-Chinese paraphrase/note if the source language is already Chinese)
+6. Provide "category", 2-5 concise "tags", "summary_zh" (concise 2-3 sentence Chinese overview of background & core thesis), and 4-8 high-value "vocabulary" items ("phonetic" holds IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh" is the meaning in context; "economist_usage" explains grammar, style, or register nuance).`;
 
     const articleSchema = {
       type: "OBJECT",
@@ -340,10 +343,17 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
           items: {
             type: "OBJECT",
             properties: {
-              section: { type: "STRING", description: "Section name e.g. Leaders, Briefing, United States, Finance & economics, Britain, Business" },
-              title: { type: "STRING", description: "Main headline of the article" },
+              lang: { type: "STRING", description: "BCP-47 language code e.g. en-GB, ja-JP, fr-FR, de-DE, es-ES, ko-KR, zh-CN" },
+              category: { type: "STRING", description: "Section or broad category e.g. News & Magazines, Books & Essays, Academic & Papers, Tech & Engineering, Leaders, Business, Culture" },
+              section: { type: "STRING", description: "Original publication section or chapter name" },
+              title: { type: "STRING", description: "Main headline or heading of the article" },
               subtitle: { type: "STRING", description: "Rubric / sub-headline deck under the title, or empty string" },
               summary_zh: { type: "STRING", description: "2-3 sentence Chinese overview of background and core argument" },
+              tags: {
+                type: "ARRAY",
+                items: { type: "STRING" },
+                description: "2-5 concise topic tags for search and filtering",
+              },
               paragraphs: {
                 type: "ARRAY",
                 items: {
@@ -378,7 +388,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
                 },
               },
             },
-            required: ["section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
+            required: ["lang", "category", "section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
           },
         },
       },
@@ -393,7 +403,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
           parts: [
             ...inlineParts,
             {
-              text: `Parse all editorial articles on PDF pages ${pageRangeLabel} into the required JSON schema. Keep every English sentence verbatim.`,
+              text: `Parse all editorial articles/sections on PDF pages ${pageRangeLabel} into the required JSON schema. Keep every source-language sentence verbatim inside "en".`,
             },
           ],
         },
@@ -434,7 +444,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
     });
   }
 
-  // Parse raw plain text pasted by user via Gemini or Antigravity into the same structured format
+  // Parse raw plain text in any language pasted by user via Gemini or Antigravity
   async function parseRawTextArticle(rawText, customTitle = "") {
     if (isUsingAntigravity()) {
       const s = getSettings();
@@ -446,15 +456,27 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
       });
     }
     const s = ensureApiKey();
-    const prompt = `Structure the following English article (from The Economist or similar journalism) verbatim into paragraphs and individual sentences, adding accurate Chinese sentence translations ("zh"), a concise Chinese summary ("summary_zh"), and 5-8 key vocabulary/expression notes ("vocabulary"). Do not alter or omit any English sentence.\n\n${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawText}`;
+    const prompt = `You are a multilingual editorial parser and reading tutor. The article below may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.).
+1. Auto-detect the BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN", "it-IT", "pt-BR", "ru-RU").
+2. Structure the article verbatim into paragraphs and individual sentences. Put each original verbatim sentence into "en" (regardless of language). Do not alter, translate, summarize, or omit any source sentence in "en".
+3. Put an accurate Chinese translation into "zh" (or a concise plain-Chinese paraphrase/note if the source is already Chinese).
+4. Provide a fitting "category", 2-5 concise "tags", a concise Chinese overview ("summary_zh"), and 5-8 key vocabulary/expression notes ("vocabulary", with "phonetic" containing IPA, kana/furigana, romanization, or pinyin as appropriate).
+
+${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawText}`;
 
     const singleSchema = {
       type: "OBJECT",
       properties: {
+        lang: { type: "STRING" },
+        category: { type: "STRING" },
         section: { type: "STRING" },
         title: { type: "STRING" },
         subtitle: { type: "STRING" },
         summary_zh: { type: "STRING" },
+        tags: {
+          type: "ARRAY",
+          items: { type: "STRING" },
+        },
         paragraphs: {
           type: "ARRAY",
           items: {
@@ -489,7 +511,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
           },
         },
       },
-      required: ["section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
+      required: ["lang", "category", "section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
     };
 
     const data = await callGenerateContent(s.parseModel, {
@@ -679,15 +701,27 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
     }
     const s = ensureApiKey();
 
+    const artLang = article.lang || "en-GB";
+    const baseLang = String(artLang).split(/[-_]/)[0].toLowerCase();
+    const langGuide =
+      baseLang === "ja"
+        ? "日语精讲重点：标注汉字读音（假名/振假名）、拆解助词作用、动词/形容词活用、敬语/礼貌等级与句型连接，并给出 1-2 个自然仿写例句。"
+        : baseLang === "ko"
+        ? "韩语精讲重点：拆解谚文词形、助词、词尾活用、敬语等级与固定表达，并给出 1-2 个自然仿写例句。"
+        : baseLang === "zh"
+        ? "中文精讲重点：梳理核心论点与逻辑链、修辞手法、典故/术语与书面表达亮点，并给出 1-2 个同类仿写例句。"
+        : `外语文章（语种 ${artLang}）精讲重点：先提炼主干结构 (S-V-O / 核心谓语)，再逐层拆解从句、非谓语、倒装、变位/格变化、时态语态与习语/双关，并给出 1-2 个地道仿写例句。`;
+
     const fullArticleText = (article.paragraphs || [])
       .map((p, idx) => `[Paragraph ${idx + 1}] ` + p.sentences.map((st) => st.en).join(" "))
       .join("\n\n");
 
-    const systemInstruction = `你是一位精通《经济学人》(The Economist) 的资深双语精读与语法外教。
+    const systemInstruction = `你是一位精通多语种阅读、外刊学术写作与语法教学的资深双语精读导师（当前文章语种：${artLang}）。
 学习者正在收听并精读下面这篇文章，并在阅读途中随时向你提问（可能是文字提问、划词提问，也可能是麦克风语音打断提问）。
 
 【当前文章信息】
-- 栏目: ${article.section || "The Economist"}
+- 语种: ${artLang}
+- 栏目: ${article.section || "General"}
 - 标题: ${article.title}
 - 导语: ${article.subtitle || ""}
 - 全文内容:
@@ -698,14 +732,17 @@ ${fullArticleText}
 - 当前正在听/点击的句子: ${anchorSentence || "(未指定特定句子)"}
 ${selectedText ? `- 学习者划选的局部词句: "${selectedText}"` : ""}
 
+【语言适配指令】
+${langGuide}
+
 【回答要求】
 请输出严格的 JSON，包含以下字段：
-1. "user_question_transcript": 如果是语音提问，请准确转写用户刚才用中文或英文说了什么问题；如果是文字提问，直接回填用户的文字问题。
+1. "user_question_transcript": 如果是语音提问，请准确转写用户刚才说了什么问题（中文、英文或文章原语种）；如果是文字提问，直接回填用户的文字问题。
 2. "answer_markdown": 面向屏幕阅读的详尽精讲（支持清晰的分点 Markdown）：
-   - 若涉及**语法/长难句**：先提炼【主干结构 (S-V-O)】，再逐层拆解【从句/非谓语/倒装/插入语/修辞双关】，并给出 1-2 个地道仿写例句；
-   - 若涉及**词汇/短语**：给出在本文语境下的精准含义、原始本义 vs 经济学人引申义/隐喻、常见搭配；
-   - 若涉及**内容/经济政治背景**：结合上下文通俗讲清作者的逻辑链条、言外之意或现实背景。
-3. "spoken_reply": 面向语音播报的口语化简明讲解（100~180字左右，亲切自然的中英双语外教口吻，不要包含星号/井号等 Markdown 符号，直接点出最核心的语法关键点或句意，方便直接用 Gemini TTS 念给学习者听）。
+   - 若涉及**语法/长难句**：按上方语言适配指令拆解，并给出 1-2 个地道仿写例句；
+   - 若涉及**词汇/短语**：给出读音/词形变化、语境精准含义、本义 vs 引申义/隐喻、常见搭配；
+   - 若涉及**内容/背景**：结合上下文通俗讲清作者的逻辑链条、言外之意或现实背景。
+3. "spoken_reply": 面向语音播报的口语化简明讲解（100~180字左右，亲切自然，不要包含星号/井号等 Markdown 符号，适合直接朗读）。
 4. "key_takeaway": (可选) 如果本次提问非常适合收入生词本或长难句卡片，提取一个核心词条对象 { "word": "核心词或句型", "meaning_zh": "精炼释义与用法要点", "source_sentence": "对应的原文原句" }；若无需收录可填 null。`;
 
     const responseSchema = {
@@ -747,16 +784,16 @@ ${selectedText ? `- 学习者划选的局部词句: "${selectedText}"` : ""}
         },
       });
       userParts.push({
-        text: `学习者刚刚按下了「语音打断提问」并录制了上面这段语音。请先识别学习者问了什么（填入 user_question_transcript），然后结合当前锚定句子 "${anchorSentence || ""}" 给出详尽文字解析与口语化语音答复。`,
+        text: `学习者刚刚按下了「语音打断提问」并录制了上面这段语音。请先识别学习者问了什么（填入 user_question_transcript），然后结合当前锚定句子 "${anchorSentence || ""}"（语种 ${artLang}）给出详尽文字解析与口语化语音答复。`,
       });
     } else {
       let directive = questionText || "请详细解析这句话的语法结构、核心词汇和句意。";
       if (mode === "grammar" && !questionText) {
-        directive = `请重点拆解${selectedText ? `划选部分 "${selectedText}" 在句中的语法功能，以及` : ""}当前句子的语法主干、从句/非谓语结构与修辞亮点。`;
+        directive = `请重点拆解${selectedText ? `划选部分 "${selectedText}" 在句中的语法功能，以及` : ""}当前句子的语法结构、核心成分与表达亮点（语种 ${artLang}）。`;
       } else if (mode === "meaning" && !questionText) {
         directive = `请结合上下文解释这句话的深层含义、背景逻辑以及作者的态度。`;
       } else if (mode === "vocab" && !questionText) {
-        directive = `请精讲 "${selectedText || anchorSentence}" 中的核心地道词汇、熟词僻义与经济学人常见搭配，并给仿写例句。`;
+        directive = `请精讲 "${selectedText || anchorSentence}" 中的核心地道词汇、读音/词形变化与常见搭配，并给仿写例句。`;
       }
       userParts.push({ text: directive });
     }

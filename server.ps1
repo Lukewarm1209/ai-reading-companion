@@ -273,7 +273,7 @@ $Listener.Prefixes.Add($Prefix)
 $Listener.Start()
 
 Write-Host "======================================================" -ForegroundColor Cyan
-Write-Host "  Economist Gemini Reader & Tutor started!" -ForegroundColor Green
+Write-Host "  AI Reading Companion started!" -ForegroundColor Green
 Write-Host "  URL:      $Prefix" -ForegroundColor Yellow
 Write-Host "  Data Dir: $DataDir" -ForegroundColor Gray
 Write-Host "  Press Ctrl+C to stop the server." -ForegroundColor Gray
@@ -435,15 +435,17 @@ try {
                 $jobUid = [Guid]::NewGuid().ToString("N").Substring(0, 12)
                 $tempDir = $null
                 $questionText = [string](Get-DictValue $jobReq "questionText" "")
-                $convTitle = "Economist Reader · $taskType"
+                $convTitle = "AI Reader · $taskType"
                 $guardrail = "CRITICAL: Do NOT call write_file, edit_file, run_command, exit_plan_mode, ask_question, or update_steps. Reply directly with ONLY a valid JSON object matching the schema below (no extra commentary)."
                 $promptText = ""
 
                 if ($taskType -eq "ask" -or $taskType -eq "ask_voice") {
                     $article = Get-DictValue $jobReq "article" @{}
                     $artTitle = [string](Get-DictValue $article "title" "")
-                    $artSection = [string](Get-DictValue $article "section" "The Economist")
+                    $artSection = [string](Get-DictValue $article "section" "General")
                     $artSubtitle = [string](Get-DictValue $article "subtitle" "")
+                    $artLang = [string](Get-DictValue $article "lang" "en-GB")
+                    if ([string]::IsNullOrWhiteSpace($artLang)) { $artLang = "en-GB" }
                     $paras = Get-DictValue $article "paragraphs" @()
                     $fullTextBuilder = New-Object System.Text.StringBuilder
                     $pIndex = 1
@@ -487,35 +489,47 @@ try {
                         $wavBytes = [Convert]::FromBase64String($b64Audio)
                         [System.IO.File]::WriteAllBytes($wavPath, $wavBytes)
                         $toolRule = "$guardrail Call ONLY read_file on this exact audio file path: $wavPath"
-                        $taskBlock = "The learner recorded a spoken question (in Chinese or English) in the WAV file at: $wavPath`nFirst transcribe their exact spoken question into ""user_question_transcript"", then answer it thoroughly in context of the anchored sentence."
-                        $convTitle = "Economist Voice QA · $artTitle"
+                        $taskBlock = "The learner recorded a spoken question (in Chinese, English, or the article's language: $artLang) in the WAV file at: $wavPath`nFirst transcribe their exact spoken question into ""user_question_transcript"", then answer it thoroughly in context of the anchored sentence."
+                        $convTitle = "AI Reader Voice QA · $artTitle"
                     } else {
                         $directive = $questionText
                         if ([string]::IsNullOrWhiteSpace($directive)) {
                             if ($mode -eq "grammar") {
                                 $selPart = if ($selectedText) { " focusing on `"$selectedText`" and" } else { "" }
-                                $directive = "请重点拆解${selPart}当前句子的语法主干、从句/非谓语结构与修辞亮点。"
+                                $directive = "请重点拆解${selPart}当前句子的语法结构、核心成分与表达亮点（按文章语种 $artLang 适配分析）。"
                             } elseif ($mode -eq "meaning") {
                                 $directive = "请结合上下文解释这句话的深层含义、背景逻辑以及作者的态度。"
                             } elseif ($mode -eq "vocab") {
                                 $targetV = if ($selectedText) { $selectedText } else { $anchorSentence }
-                                $directive = "请精讲 `"$targetV`" 中的核心地道词汇、熟词僻义与经济学人常见搭配，并给仿写例句。"
+                                $directive = "请精讲 `"$targetV`" 中的核心地道词汇、读音/词形变化、常见搭配与语境义，并给仿写例句。"
                             } else {
                                 $directive = "请详细解析这句话的语法结构、核心词汇和句意。"
                             }
                         }
                         $questionText = $directive
                         $taskBlock = "Learner's question: $directive"
-                        $convTitle = "Economist QA · $artTitle"
+                        $convTitle = "AI Reader QA · $artTitle"
+                    }
+
+                    $baseLang = ($artLang -split '[-_]')[0].ToLowerInvariant()
+                    $langGuide = if ($baseLang -eq "ja") {
+                        "日语文章精讲重点：标注汉字读音（假名/振假名）、拆解助词作用、动词/形容词活用、敬语/礼貌等级与句型连接，并给 1-2 个自然仿写例句。"
+                    } elseif ($baseLang -eq "ko") {
+                        "韩语文章精讲重点：拆解谚文词形、助词、词尾活用、敬语/半语等级与固定表达，并给 1-2 个自然仿写例句。"
+                    } elseif ($baseLang -eq "zh") {
+                        "中文文章精讲重点：梳理核心论点与逻辑链、修辞手法、典故/术语与书面表达亮点，并给 1-2 个同类表达仿写例句。"
+                    } else {
+                        "外语文章（语种 $artLang）精讲重点：先提炼句子主干 (S-V-O / 核心谓语)，再逐层拆解从句、非谓语、倒装、变位/格变化、时态语态与习语/双关，并给 1-2 个地道仿写例句。"
                     }
 
                     $selLine = if ($selectedText) { "`n- Selected phrase: `"$selectedText`"" } else { "" }
                     $promptText = @"
 $toolRule
 
-你是一位精通《经济学人》(The Economist) 的资深双语精读与语法外教。
+你是一位精通多语种阅读、外刊学术写作与语法教学的资深双语精读导师（当前文章语种：$artLang）。
 
 【当前文章】
+- Language: $artLang
 - Section: $artSection
 - Title: $artTitle
 - Subtitle: $artSubtitle
@@ -526,6 +540,9 @@ $($fullTextBuilder.ToString().Trim())
 - Paragraph: $anchorParagraph
 - Anchored sentence: $anchorSentence$selLine
 
+【语言适配指令】
+$langGuide
+
 【最近对话上下文】
 $histBlock
 
@@ -535,30 +552,37 @@ $taskBlock
 【输出 JSON Schema】
 {
   "user_question_transcript": "string (语音提问填写转写文本；文字提问原样回填)",
-  "answer_markdown": "string (详尽的 Markdown 精讲：语法先提炼主干 S-V-O 再逐层拆解从句/非谓语/倒装/双关并给1-2个仿写例句；词汇讲本义 vs 经济学人引申义与搭配；内容讲清逻辑链与现实背景)",
-  "spoken_reply": "string (100~180字的口语化中英双语解答，不含任何星号/井号等 Markdown 符号，适合直接朗读)",
-  "key_takeaway": { "word": "string", "meaning_zh": "string", "source_sentence": "string" } // 可选，若不适合收录则填 null
+  "answer_markdown": "string (详尽的 Markdown 精讲：语法拆解按上方语言适配指令执行并附 1-2 个仿写例句；词汇讲读音/词形、本义 vs 语境引申义与搭配；内容讲清逻辑链与现实背景)",
+  "spoken_reply": "string (100~180字的口语化中文+原文关键表达解答，不含任何星号/井号等 Markdown 符号，适合直接朗读)",
+  "key_takeaway": { "word": "string", "meaning_zh": "string", "source_sentence": "string" } // Optional; set to null if not suitable for saving
 }
 "@
                 } elseif ($taskType -eq "parse_text") {
                     $rawText = [string](Get-DictValue $jobReq "rawText" "")
                     $customTitle = [string](Get-DictValue $jobReq "customTitle" "")
                     $titleHint = if ($customTitle) { "Title hint: $customTitle`n" } else { "" }
-                    $convTitle = "Economist Parse Text"
+                    $convTitle = "AI Reader Parse Text"
                     $promptText = @"
 $guardrail Do NOT call any tools at all.
 
-Structure the following English article verbatim into paragraphs and individual sentences, adding accurate Chinese sentence translations ("zh"), a concise Chinese summary ("summary_zh"), and 5-8 key vocabulary/expression notes ("vocabulary"). Do NOT alter, summarize, or omit any English sentence.
+You are a multilingual editorial parser and reading tutor. The article below may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.).
+1. Auto-detect the article's BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN", "it-IT", "pt-BR", "ru-RU").
+2. Structure the article verbatim into paragraphs and individual sentences. Put each original verbatim sentence in "en" (regardless of language). Do NOT alter, translate, summarize, or omit any source sentence in "en".
+3. Put an accurate Chinese translation into "zh". If the source language is already Chinese, put a concise plain-Chinese paraphrase or analytical note into "zh".
+4. Provide a concise 2-3 sentence Chinese overview in "summary_zh", pick a fitting "category" (e.g. News & Magazines, Books & Essays, Academic & Papers, Tech & Engineering, Business, Finance & economics, Science & technology, Culture, or a matching publication section), 2-5 concise "tags", and 5-8 high-value "vocabulary" items (with "phonetic" containing IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining stylistic/grammar nuance in context).
 ${titleHint}
 Article text:
 $rawText
 
 Output JSON Schema:
 {
+  "lang": "string",
+  "category": "string",
   "section": "string",
   "title": "string",
   "subtitle": "string",
   "summary_zh": "string",
+  "tags": [ "string" ],
   "paragraphs": [ { "sentences": [ { "en": "string", "zh": "string" } ] } ],
   "vocabulary": [ { "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" } ]
 }
@@ -597,41 +621,47 @@ Output JSON Schema:
                     $pathListText = ($imgPaths | ForEach-Object { "- $_" }) -join "`n"
 
                     if ($taskType -eq "scan_toc") {
-                        $convTitle = "Economist Scan TOC"
+                        $convTitle = "AI Reader Scan TOC"
                         $promptText = @"
 $guardrail Call ONLY read_file on these exact JPEG image paths:
 $pathListText
 
-Inspect these pages from The Economist magazine (Table of Contents / Contents pages) and extract all listed articles with section, title, and printed page number.
+Inspect these pages from a multilingual PDF publication (magazine, book, journal, or research paper — Table of Contents / Contents pages).
+Auto-detect the primary BCP-47 language code ("lang") and extract all listed articles/chapters with section, title, and printed page number.
 
 Output JSON Schema:
 {
   "issue_date_or_title": "string",
+  "lang": "string",
   "items": [ { "section": "string", "title": "string", "printed_page": "string" } ]
 }
 "@
                     } else {
                         $pageRangeLabel = [string](Get-DictValue $jobReq "pageRangeLabel" "")
-                        $convTitle = "Economist Parse PDF ($pageRangeLabel)"
+                        $convTitle = "AI Reader Parse PDF ($pageRangeLabel)"
                         $promptText = @"
 $guardrail Call ONLY read_file on these exact JPEG image paths:
 $pathListText
 
-You are an expert editorial typesetter and English reading tutor specializing in The Economist magazine.
-Inspect these rendered PDF page images ($pageRangeLabel) and extract ALL editorial articles in exact reading order:
-1. Reconstruct 2-column / 3-column layouts faithfully without scrambling columns or breaking hyphenated words across line wraps.
-2. EXCLUDE advertisements, running headers/footers, page numbers, subscription promos, and isolated chart axis numbers.
-3. Preserve every sentence of the article body VERBATIM in English ("en"). Do NOT summarize or skip body paragraphs.
-4. Provide fluent, accurate Chinese sentence translations ("zh"), a concise 2-3 sentence Chinese summary ("summary_zh"), and 4-8 high-value "vocabulary" items (idioms, puns, allusions, collocations, or inversion structures).
+You are an expert multilingual editorial typesetter and reading tutor. The PDF may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.) and may be a magazine, book, journal, or paper.
+Inspect these rendered PDF page images ($pageRangeLabel) and extract ALL editorial articles/sections in exact reading order:
+1. Auto-detect each article's BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN", "it-IT", "pt-BR", "ru-RU").
+2. Reconstruct 2-column / 3-column layouts faithfully without scrambling columns or breaking hyphenated words across line wraps.
+3. EXCLUDE advertisements, running headers/footers, page numbers, subscription promos, and isolated chart axis numbers.
+4. Preserve every sentence of the article body VERBATIM in its ORIGINAL language inside the field "en" (regardless of language). Do NOT translate, summarize, or skip body paragraphs in "en".
+5. Provide fluent, accurate Chinese sentence translations in "zh" (if the source language is already Chinese, provide a concise plain-Chinese note/paraphrase). Provide a concise 2-3 sentence Chinese summary in "summary_zh", a fitting "category", 2-5 concise "tags", and 4-8 high-value "vocabulary" items ("phonetic" holds IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining style/grammar nuance).
 
 Output JSON Schema:
 {
   "articles": [
     {
+      "lang": "string",
+      "category": "string",
       "section": "string",
       "title": "string",
       "subtitle": "string",
       "summary_zh": "string",
+      "tags": [ "string" ],
       "paragraphs": [ { "sentences": [ { "en": "string", "zh": "string" } ] } ],
       "vocabulary": [ { "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" } ]
     }
@@ -647,7 +677,7 @@ Output JSON Schema:
                 $createPayload = @{
                     title = $convTitle
                     model = $agModel
-                    tags = @("economist-reader")
+                    tags = @("ai-reading-companion")
                     prompt = @(@{ text = $promptText })
                 }
                 if (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_PROJECT_ID)) {
@@ -791,19 +821,31 @@ Output JSON Schema:
                 $bodyText = $Utf8NoBom.GetString($bodyBytes)
                 $ttsObj = $JsonSerializer.DeserializeObject($bodyText)
                 $speakText = [string]$ttsObj["text"]
-                $preferZh = [bool]$ttsObj["preferChinese"]
+                $preferZh = $false
+                if ($ttsObj.ContainsKey("preferChinese") -and $null -ne $ttsObj["preferChinese"]) {
+                    $preferZh = [bool]$ttsObj["preferChinese"]
+                }
+                $targetLang = ""
+                if ($ttsObj.ContainsKey("lang") -and $null -ne $ttsObj["lang"]) {
+                    $targetLang = ([string]$ttsObj["lang"]).Trim()
+                }
+                if ([string]::IsNullOrWhiteSpace($targetLang)) {
+                    $targetLang = if ($preferZh) { "zh-CN" } else { "en-GB" }
+                }
+                $baseLang = ($targetLang -split '[-_]')[0].ToLowerInvariant()
 
                 $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
                 try {
                     $installed = $synth.GetInstalledVoices() | Where-Object { $_.Enabled }
-                    $chosen = $null
-                    if ($preferZh) {
-                        $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match "^zh" } | Select-Object -First 1
-                    } else {
-                        $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match "^en-GB" } | Select-Object -First 1
-                        if (-not $chosen) {
-                            $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match "^en" } | Select-Object -First 1
-                        }
+                    $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -ieq $targetLang } | Select-Object -First 1
+                    if (-not $chosen -and $baseLang) {
+                        $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match ("^" + [Regex]::Escape($baseLang) + "(-|$)") } | Select-Object -First 1
+                    }
+                    if (-not $chosen) {
+                        $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match "^en" } | Select-Object -First 1
+                    }
+                    if (-not $chosen) {
+                        $chosen = $installed | Select-Object -First 1
                     }
                     if ($chosen) {
                         $synth.SelectVoice($chosen.VoiceInfo.Name)
