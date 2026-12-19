@@ -1,0 +1,396 @@
+param(
+    [ValidateSet("interactive", "start", "stop", "restart", "status", "setup", "open")]
+    [string]$Action = "interactive",
+    [int]$Port = 8765,
+    [switch]$NoBrowser
+)
+
+$ErrorActionPreference = "Stop"
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+
+$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ServerScript = Join-Path $RootDir "server.ps1"
+$DataDir = Join-Path $RootDir "data"
+$PidFile = Join-Path $DataDir "server.pid"
+$LogFile = Join-Path $DataDir "server.log"
+$ErrLogFile = Join-Path $DataDir "server.err.log"
+$BaseUrl = "http://localhost:$Port"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+if (-not (Test-Path $DataDir)) {
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+}
+
+function Initialize-SystemProxyEnv {
+    if (-not [string]::IsNullOrWhiteSpace($env:HTTP_PROXY) -or -not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) {
+        return
+    }
+    try {
+        $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        $settings = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
+        if (-not $settings -or $settings.ProxyEnable -ne 1 -or [string]::IsNullOrWhiteSpace([string]$settings.ProxyServer)) {
+            return
+        }
+        $raw = ([string]$settings.ProxyServer).Trim()
+        $httpProxy = ""
+        $httpsProxy = ""
+        if ($raw -match '=') {
+            foreach ($part in ($raw -split ';')) {
+                $kv = $part -split '=', 2
+                if ($kv.Count -ne 2) { continue }
+                $k = $kv[0].Trim().ToLowerInvariant()
+                $v = $kv[1].Trim()
+                if (-not $v) { continue }
+                if ($v -notmatch '^https?://') { $v = "http://$v" }
+                if ($k -eq "http") { $httpProxy = $v }
+                if ($k -eq "https") { $httpsProxy = $v }
+            }
+        } else {
+            $normalized = if ($raw -match '^https?://') { $raw } else { "http://$raw" }
+            $httpProxy = $normalized
+            $httpsProxy = $normalized
+        }
+        if (-not $httpProxy -and $httpsProxy) { $httpProxy = $httpsProxy }
+        if (-not $httpsProxy -and $httpProxy) { $httpsProxy = $httpProxy }
+        if ($httpProxy) { $env:HTTP_PROXY = $httpProxy }
+        if ($httpsProxy) { $env:HTTPS_PROXY = $httpsProxy }
+    } catch {}
+}
+
+function Find-AgyExe {
+    $cmd = Get-Command agy -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source -PathType Leaf)) {
+        return $cmd.Source
+    }
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe"),
+        (Join-Path $env:USERPROFILE ".local\bin\agy.exe")
+    )
+    foreach ($cand in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path $cand -PathType Leaf)) {
+            return $cand
+        }
+    }
+    return ""
+}
+
+function Test-AgySignedIn([string]$AgyPath) {
+    if ([string]::IsNullOrWhiteSpace($AgyPath) -or -not (Test-Path $AgyPath -PathType Leaf)) {
+        return $false
+    }
+    $tmpOut = Join-Path $env:TEMP ("agy_login_chk_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".txt")
+    $tmpErr = Join-Path $env:TEMP ("agy_login_chk_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".err")
+    try {
+        $p = Start-Process -FilePath $AgyPath -ArgumentList @("login", "--status") -RedirectStandardOutput $tmpOut -RedirectStandardError $tmpErr -WindowStyle Hidden -PassThru
+        if ($p.WaitForExit(10000)) {
+            $outText = if (Test-Path $tmpOut) { [System.IO.File]::ReadAllText($tmpOut, $Utf8NoBom) } else { "" }
+            if ($outText -match "Signed in") {
+                return $true
+            }
+            try { return ($p.ExitCode -eq 0) } catch { return $false }
+        }
+        try { $p.Kill() } catch {}
+        return $false
+    } catch {
+        return $false
+    } finally {
+        Remove-Item $tmpOut -Force -ErrorAction SilentlyContinue
+        Remove-Item $tmpErr -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-AntigravityCli {
+    Write-Host "Installing official Antigravity CLI (agy)..." -ForegroundColor Cyan
+    $url = "https://antigravity.google/cli/install.ps1"
+    $res = if ($env:HTTPS_PROXY) {
+        Invoke-WebRequest -Uri $url -Proxy $env:HTTPS_PROXY -UseBasicParsing -TimeoutSec 30
+    } else {
+        Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30
+    }
+    $scriptText = if ($res.Content -is [byte[]]) {
+        [System.Text.Encoding]::UTF8.GetString($res.Content)
+    } else {
+        [string]$res.Content
+    }
+    $tmpInstaller = Join-Path $env:TEMP ("agy_install_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".ps1")
+    try {
+        [System.IO.File]::WriteAllText($tmpInstaller, $scriptText, $Utf8NoBom)
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmpInstaller
+    } finally {
+        Remove-Item $tmpInstaller -Force -ErrorAction SilentlyContinue
+    }
+    return (Find-AgyExe)
+}
+
+function Ensure-AntigravityCli([switch]$AllowInteractiveLogin) {
+    $hasSession = (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_LS_ADDRESS)) -and (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_CSRF_TOKEN))
+    $agyPath = Find-AgyExe
+
+    if (-not $agyPath -and -not $hasSession) {
+        $agyPath = Install-AntigravityCli
+        if (-not $agyPath) {
+            Write-Host "Warning: Antigravity CLI could not be installed automatically." -ForegroundColor Yellow
+            return @{ ready = $false; mode = "none"; agyPath = "" }
+        }
+    }
+
+    if ($hasSession) {
+        return @{ ready = $true; mode = "conversation_service"; agyPath = $agyPath }
+    }
+
+    if (-not $agyPath) {
+        return @{ ready = $false; mode = "none"; agyPath = "" }
+    }
+
+    if (Test-AgySignedIn $agyPath) {
+        return @{ ready = $true; mode = "agy_cli"; agyPath = $agyPath }
+    }
+
+    if ($AllowInteractiveLogin) {
+        Write-Host ""
+        Write-Host "Antigravity CLI is installed but not signed in yet." -ForegroundColor Yellow
+        Write-Host "Opening Google sign-in flow so Reader can use your Antigravity account..." -ForegroundColor Cyan
+        & $agyPath login
+        if (Test-AgySignedIn $agyPath) {
+            Write-Host "Antigravity CLI sign-in succeeded!" -ForegroundColor Green
+            return @{ ready = $true; mode = "agy_cli"; agyPath = $agyPath }
+        }
+        Write-Host "Warning: Sign-in was not completed. You can retry via option [4]." -ForegroundColor Yellow
+    }
+
+    return @{ ready = $false; mode = "agy_cli_unauthenticated"; agyPath = $agyPath }
+}
+
+function Get-RecordedPid {
+    if (-not (Test-Path $PidFile)) { return 0 }
+    try {
+        $raw = ([System.IO.File]::ReadAllText($PidFile, $Utf8NoBom)).Trim()
+        $val = 0
+        if ([int]::TryParse($raw, [ref]$val)) { return $val }
+    } catch {}
+    return 0
+}
+
+function Get-ReaderStatus {
+    $recordedPid = Get-RecordedPid
+    $health = $null
+    try {
+        $health = Invoke-RestMethod -Uri "$BaseUrl/api/health" -Method GET -TimeoutSec 2
+    } catch {
+        $health = $null
+    }
+    $running = ($null -ne $health -and $health.ok -eq $true)
+    $activePid = if ($running -and $health.pid) { [int]$health.pid } else { $recordedPid }
+    $agAvail = if ($running -and $null -ne $health.antigravityAvailable) { [bool]$health.antigravityAvailable } else { $false }
+    $agMode = if ($running -and $health.antigravityMode) { [string]$health.antigravityMode } else { "unknown" }
+    return @{
+        running = $running
+        pid = $activePid
+        url = "$BaseUrl/"
+        antigravityAvailable = $agAvail
+        antigravityMode = $agMode
+    }
+}
+
+function Open-ReaderInBrowser {
+    $targetUrl = "$BaseUrl/"
+    # Prefer Microsoft Edge for the richest set of free neural multilingual TTS voices
+    $edgePaths = @(
+        "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+    )
+    foreach ($ep in $edgePaths) {
+        if (Test-Path $ep -PathType Leaf) {
+            Start-Process -FilePath $ep -ArgumentList $targetUrl | Out-Null
+            return
+        }
+    }
+    $edgeCmd = Get-Command msedge -ErrorAction SilentlyContinue
+    if ($edgeCmd -and $edgeCmd.Source) {
+        Start-Process -FilePath $edgeCmd.Source -ArgumentList $targetUrl | Out-Null
+        return
+    }
+    Start-Process $targetUrl | Out-Null
+}
+
+function Start-ReaderService([switch]$OpenBrowser) {
+    $st = Get-ReaderStatus
+    if ($st.running) {
+        Write-Host "Reader is already running at $($st.url) (PID $($st.pid), Antigravity=$($st.antigravityMode))." -ForegroundColor Green
+        if ($OpenBrowser) { Open-ReaderInBrowser }
+        return $true
+    }
+
+    if (-not (Test-Path $ServerScript -PathType Leaf)) {
+        Write-Host "Error: server.ps1 not found at $ServerScript" -ForegroundColor Red
+        return $false
+    }
+
+    Write-Host "Starting AI Reading Companion server on $BaseUrl ..." -ForegroundColor Cyan
+    $argsList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $ServerScript, "-Port", [string]$Port)
+    $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argsList -WorkingDirectory $RootDir -RedirectStandardOutput $LogFile -RedirectStandardError $ErrLogFile -WindowStyle Hidden -PassThru
+
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 400
+        $check = Get-ReaderStatus
+        if ($check.running) {
+            Write-Host "Reader started! URL: $($check.url) | PID: $($check.pid) | Antigravity: $($check.antigravityMode) (available=$($check.antigravityAvailable))" -ForegroundColor Green
+            if ($OpenBrowser) { Open-ReaderInBrowser }
+            return $true
+        }
+        if ($proc.HasExited) {
+            Write-Host "Error: Server process exited prematurely." -ForegroundColor Red
+            if (Test-Path $ErrLogFile) {
+                $errTxt = [System.IO.File]::ReadAllText($ErrLogFile, $Utf8NoBom).Trim()
+                if ($errTxt) { Write-Host $errTxt -ForegroundColor Red }
+            }
+            return $false
+        }
+    }
+
+    Write-Host "Error: Timed out waiting for Reader at $BaseUrl/api/health." -ForegroundColor Red
+    return $false
+}
+
+function Stop-ReaderService {
+    $st = Get-ReaderStatus
+    $targetPid = $st.pid
+    if ($st.running) {
+        Write-Host "Stopping Reader server (PID $targetPid)..." -ForegroundColor Cyan
+        try {
+            $null = Invoke-RestMethod -Uri "$BaseUrl/api/shutdown" -Method POST -TimeoutSec 3
+        } catch {}
+        $deadline = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+            $check = Get-ReaderStatus
+            if (-not $check.running) { break }
+        }
+    }
+
+    if ($targetPid -gt 0) {
+        $alive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+        if ($alive) {
+            try { Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue } catch {}
+        }
+    }
+
+    if (Test-Path $PidFile) {
+        Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+    }
+
+    $after = Get-ReaderStatus
+    if (-not $after.running) {
+        Write-Host "Reader server stopped." -ForegroundColor Green
+        return $true
+    }
+    Write-Host "Warning: Reader may still be listening on port $Port." -ForegroundColor Yellow
+    return $false
+}
+
+function Show-StatusSummary {
+    $st = Get-ReaderStatus
+    $agyPath = Find-AgyExe
+    Write-Host ""
+    Write-Host "======================================================" -ForegroundColor Cyan
+    Write-Host "  AI Reading Companion - Unified Launcher & Manager" -ForegroundColor White
+    Write-Host "======================================================" -ForegroundColor Cyan
+    if ($st.running) {
+        Write-Host ("  Reader Server   : RUNNING  (PID {0})  {1}" -f $st.pid, $st.url) -ForegroundColor Green
+    } else {
+        Write-Host "  Reader Server   : STOPPED" -ForegroundColor Yellow
+    }
+    if ($st.running) {
+        $agColor = if ($st.antigravityAvailable) { "Green" } else { "Yellow" }
+        Write-Host ("  Antigravity Svc : {0}  (available={1})" -f $st.antigravityMode, $st.antigravityAvailable) -ForegroundColor $agColor
+    } else {
+        $cliLabel = if ($agyPath) { "Installed ($agyPath)" } else { "Not installed" }
+        Write-Host ("  Antigravity CLI : {0}" -f $cliLabel) -ForegroundColor Gray
+    }
+    $proxyLabel = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } else { "(direct / none)" }
+    Write-Host ("  System Proxy    : {0}" -f $proxyLabel) -ForegroundColor Gray
+    Write-Host "======================================================" -ForegroundColor Cyan
+}
+
+Initialize-SystemProxyEnv
+
+switch ($Action) {
+    "setup" {
+        $res = Ensure-AntigravityCli -AllowInteractiveLogin
+        Write-Host ("SETUP_DONE ready=" + $res.ready + " mode=" + $res.mode + " agyPath=" + $res.agyPath)
+        exit $(if ($res.ready) { 0 } else { 1 })
+    }
+    "status" {
+        $st = Get-ReaderStatus
+        Show-StatusSummary
+        exit $(if ($st.running) { 0 } else { 1 })
+    }
+    "open" {
+        Open-ReaderInBrowser
+        exit 0
+    }
+    "start" {
+        $null = Ensure-AntigravityCli
+        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser)
+        exit $(if ($ok) { 0 } else { 1 })
+    }
+    "stop" {
+        $ok = Stop-ReaderService
+        exit $(if ($ok) { 0 } else { 1 })
+    }
+    "restart" {
+        $null = Stop-ReaderService
+        $null = Ensure-AntigravityCli
+        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser)
+        exit $(if ($ok) { 0 } else { 1 })
+    }
+    "interactive" {
+        $null = Ensure-AntigravityCli -AllowInteractiveLogin
+        $cur = Get-ReaderStatus
+        if (-not $cur.running) {
+            $null = Start-ReaderService -OpenBrowser:(-not $NoBrowser)
+        } elseif (-not $NoBrowser) {
+            Open-ReaderInBrowser
+        }
+
+        while ($true) {
+            Show-StatusSummary
+            Write-Host "  [1] Open Reader in Browser (Edge recommended)"
+            Write-Host "  [2] Restart Reader & Refresh Antigravity Status"
+            Write-Host "  [3] Stop Reader Service"
+            Write-Host "  [4] Antigravity Sign-In / Re-check (agy login)"
+            Write-Host "  [5] View Recent Server Logs"
+            Write-Host "  [0] Exit Panel (keeps background server running)"
+            Write-Host ""
+            $choice = (Read-Host "Select an option [0-5]").Trim()
+            switch ($choice) {
+                "1" { Open-ReaderInBrowser }
+                "2" {
+                    $null = Stop-ReaderService
+                    $null = Ensure-AntigravityCli
+                    $null = Start-ReaderService
+                    try { $null = Invoke-RestMethod -Uri "$BaseUrl/api/antigravity/status?refresh=1" -Method GET -TimeoutSec 10 } catch {}
+                }
+                "3" { $null = Stop-ReaderService }
+                "4" {
+                    $agy = Find-AgyExe
+                    if (-not $agy) { $agy = Install-AntigravityCli }
+                    if ($agy) {
+                        & $agy login
+                        try { $null = Invoke-RestMethod -Uri "$BaseUrl/api/antigravity/status?refresh=1" -Method GET -TimeoutSec 10 } catch {}
+                    }
+                }
+                "5" {
+                    Write-Host "--- server.log (last 20 lines) ---" -ForegroundColor Gray
+                    if (Test-Path $LogFile) { Get-Content $LogFile -Tail 20 } else { Write-Host "(empty)" }
+                    Write-Host "--- server.err.log (last 20 lines) ---" -ForegroundColor Gray
+                    if (Test-Path $ErrLogFile) { Get-Content $ErrLogFile -Tail 20 } else { Write-Host "(empty)" }
+                    Read-Host "Press Enter to continue" | Out-Null
+                }
+                "0" { exit 0 }
+                default { Write-Host "Invalid selection." -ForegroundColor Yellow }
+            }
+        }
+    }
+}

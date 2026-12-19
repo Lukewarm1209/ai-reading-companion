@@ -23,7 +23,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
    - Search instantaneously across titles, subtitles, summaries, original sentences, translations, vocabulary notes, and topic tags. Edit each article's category, language, and tags at any time.
 
 3. **Dual AI Engines (Antigravity Ultra / Gemini API Key)**
-   - **Antigravity Local Engine (Recommended, No API Key)**: Connects to the local `ConversationService` using your active Antigravity plan, supporting **Gemini Helium (`Low` / `Medium` / `High` / `XHigh`)**, **Gemini Hydrogen**, **Gemini Neon**, **Gemini Carbon**, and `Flash` / `Pro` tiers.
+   - **Antigravity Local Engine (Recommended, No API Key)**: Automatically uses the local `ConversationService` when started inside Antigravity, **or** the official standalone **Antigravity CLI (`agy`)** headless streaming backend (`--input-format stream-json --output-format stream-json`) when launched via `AI-Reader.bat` outside Antigravity. Supports **Gemini Helium (`Low` / `Medium` / `High` / `XHigh`)**, **Gemini Hydrogen**, **Gemini Neon**, **Gemini Carbon**, and `Flash` / `Pro` tiers.
    - **Google Gemini API Key Mode**: Direct BYO-key option routed through a same-origin `/api/gemini-proxy` with automatic model discovery (`gemini-2.5-*`, `gemini-4-*`, `gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`).
 
 4. **Multilingual PDF Layout Reconstruction & TOC Scanning**
@@ -51,13 +51,23 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 
 > Zero external runtime dependencies: built on Windows PowerShell and `.NET HttpListener` (no Python or Node.js required).
 
-1. Clone the repository and double-click **`start.bat`**, or run from PowerShell:
+1. **One-click unified launcher (Recommended)**: Double-click **`AI-Reader.bat`** in the project root (or **`start.bat`**, which delegates to the same manager). It automatically:
+   - Reads the active Windows system proxy (if enabled) so Antigravity CLI can connect cleanly.
+   - Installs the official **Antigravity CLI (`agy`)** if missing and checks sign-in status (prompting `agy login` once if needed).
+   - Starts the local Reader server in the background on `http://localhost:8765/` (logging to `data/server.log` and `data/server.err.log`).
+   - Opens `http://localhost:8765/` in **Microsoft Edge** (falling back to your default browser) for the best selection of free multilingual neural TTS voices.
+   - Displays an interactive control panel to open the browser, restart/refresh Antigravity status, stop the server, re-run sign-in, or inspect logs.
+2. **Scripted lifecycle commands**:
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\server.ps1 -Port 8765 -OpenBrowser
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-reader.ps1 -Action start
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-reader.ps1 -Action status
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-reader.ps1 -Action restart
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-reader.ps1 -Action stop
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-reader.ps1 -Action setup
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-reader.ps1 -Action open
    ```
-2. Open `http://localhost:8765/` in **Microsoft Edge** or **Google Chrome** (Edge is recommended for the broadest selection of free neural TTS voices across languages).
 3. *(Optional)* Place legally obtained PDFs (magazines, books, journals, papers) into `pdfs/` in the repository root, then click **Import PDF** inside the web app to pick and parse pages.
-4. *(Optional)* To use the **Antigravity engine** (no API key required), launch `server.ps1` from inside Antigravity so it inherits the local session environment variables. Otherwise, open **Settings** in the top-right corner, switch to **Google Gemini API Key**, and enter your key.
+4. *(Optional)* To use **Google Gemini API Key** mode instead of Antigravity, open **Settings** in the top-right corner, switch to **Google Gemini API Key**, and enter your key.
 
 ---
 
@@ -65,8 +75,10 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 
 ```text
 ai-reading-companion/
-├── server.ps1              # Zero-dependency HTTP server, WinRT PDF renderer, Antigravity/Gemini proxy, local TTS & JSON persistence
-├── start.bat               # One-click Windows launcher
+├── AI-Reader.bat           # Unified double-click launcher & lifecycle switch
+├── manage-reader.ps1       # Antigravity CLI bootstrap, background server manager & interactive control panel
+├── server.ps1              # Zero-dependency HTTP server, WinRT PDF renderer, Antigravity (Session + CLI) / Gemini proxy, local TTS & JSON persistence
+├── start.bat               # Legacy entry point delegating to manage-reader.ps1
 ├── public/
 │   ├── index.html          # Full-page bookshelf view + 2-column reader & tutor workspace
 │   ├── styles.css          # Light paper / dark themes, multilingual serif/CJK font stacks & responsive layout

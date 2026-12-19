@@ -29,7 +29,50 @@ $ArticlesDir = Join-Path $DataDir "articles"
 $AudioDir = Join-Path $DataDir "audio"
 $TmpJobsDir = Join-Path $DataDir "tmp_jobs"
 $VocabFile = Join-Path $DataDir "vocab.json"
+$PidFile = Join-Path $DataDir "server.pid"
 $AntigravityJobs = @{}
+$AgyStatusCache = @{
+    checkedAt = [DateTime]::MinValue
+    result = $null
+}
+
+function Initialize-SystemProxyEnv {
+    if (-not [string]::IsNullOrWhiteSpace($env:HTTP_PROXY) -or -not [string]::IsNullOrWhiteSpace($env:HTTPS_PROXY)) {
+        return
+    }
+    try {
+        $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        $settings = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
+        if (-not $settings -or $settings.ProxyEnable -ne 1 -or [string]::IsNullOrWhiteSpace([string]$settings.ProxyServer)) {
+            return
+        }
+        $raw = ([string]$settings.ProxyServer).Trim()
+        $httpProxy = ""
+        $httpsProxy = ""
+        if ($raw -match '=') {
+            foreach ($part in ($raw -split ';')) {
+                $kv = $part -split '=', 2
+                if ($kv.Count -ne 2) { continue }
+                $k = $kv[0].Trim().ToLowerInvariant()
+                $v = $kv[1].Trim()
+                if (-not $v) { continue }
+                if ($v -notmatch '^https?://') { $v = "http://$v" }
+                if ($k -eq "http") { $httpProxy = $v }
+                if ($k -eq "https") { $httpsProxy = $v }
+            }
+        } else {
+            $normalized = if ($raw -match '^https?://') { $raw } else { "http://$raw" }
+            $httpProxy = $normalized
+            $httpsProxy = $normalized
+        }
+        if (-not $httpProxy -and $httpsProxy) { $httpProxy = $httpsProxy }
+        if (-not $httpsProxy -and $httpProxy) { $httpsProxy = $httpProxy }
+        if ($httpProxy) { $env:HTTP_PROXY = $httpProxy }
+        if ($httpsProxy) { $env:HTTPS_PROXY = $httpsProxy }
+    } catch {}
+}
+
+Initialize-SystemProxyEnv
 
 foreach ($dir in @($PublicDir, $PdfsDir, $DataDir, $ArticlesDir, $AudioDir, $TmpJobsDir)) {
     if (-not (Test-Path $dir)) {
@@ -112,6 +155,89 @@ function Render-PdfPagesToJpegs([string]$PdfPath, [int[]]$Pages, [string]$OutDir
 
 function Test-AntigravityAvailable {
     return (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_LS_ADDRESS)) -and (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_CSRF_TOKEN))
+}
+
+function Find-AgyExe {
+    $cmd = Get-Command agy -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source -PathType Leaf)) {
+        return $cmd.Source
+    }
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe"),
+        (Join-Path $env:USERPROFILE ".local\bin\agy.exe")
+    )
+    foreach ($cand in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path $cand -PathType Leaf)) {
+            return $cand
+        }
+    }
+    return ""
+}
+
+function Get-AntigravityBackendStatus([switch]$ForceRefresh) {
+    $agyPath = Find-AgyExe
+    if (Test-AntigravityAvailable) {
+        return @{
+            available = $true
+            mode = "conversation_service"
+            signedIn = $true
+            agyPath = $agyPath
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($agyPath)) {
+        return @{
+            available = $false
+            mode = "none"
+            signedIn = $false
+            agyPath = ""
+        }
+    }
+    $now = [DateTime]::UtcNow
+    if (-not $ForceRefresh -and $AgyStatusCache.result -and (($now - $AgyStatusCache.checkedAt).TotalSeconds -lt 30)) {
+        return $AgyStatusCache.result
+    }
+    $signedIn = $false
+    $tmpOut = Join-Path $TmpJobsDir ("agy_status_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".txt")
+    $tmpErr = Join-Path $TmpJobsDir ("agy_status_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".err")
+    try {
+        $p = Start-Process -FilePath $agyPath -ArgumentList @("login", "--status") -RedirectStandardOutput $tmpOut -RedirectStandardError $tmpErr -WindowStyle Hidden -PassThru
+        if ($p.WaitForExit(8000)) {
+            $outText = if (Test-Path $tmpOut) { [System.IO.File]::ReadAllText($tmpOut, $Utf8NoBom) } else { "" }
+            if ($outText -match "Signed in") {
+                $signedIn = $true
+            } else {
+                try { $signedIn = ($p.ExitCode -eq 0) } catch { $signedIn = $false }
+            }
+        } else {
+            try { $p.Kill() } catch {}
+        }
+        try { $p.Dispose() } catch {}
+    } catch {
+        $signedIn = $false
+    } finally {
+        Remove-Item $tmpOut -Force -ErrorAction SilentlyContinue
+        Remove-Item $tmpErr -Force -ErrorAction SilentlyContinue
+    }
+    $res = @{
+        available = $signedIn
+        mode = if ($signedIn) { "agy_cli" } else { "agy_cli_unauthenticated" }
+        signedIn = $signedIn
+        agyPath = $agyPath
+    }
+    $AgyStatusCache.checkedAt = $now
+    $AgyStatusCache.result = $res
+    return $res
+}
+
+function Resolve-AgyCliModel([string]$ModelName) {
+    $m = if ($ModelName) { $ModelName.Trim() } else { "" }
+    switch ($m.ToLowerInvariant()) {
+        "" { return "gemini-helium-high" }
+        "flash" { return "gemini-helium-high" }
+        "flash_lite" { return "gemini-helium-low" }
+        "pro" { return "gemini-4-neon-high" }
+        default { return $m }
+    }
 }
 
 function Invoke-AntigravityService([string]$MethodName, [string]$JsonBody) {
@@ -271,10 +397,13 @@ $Prefix = "http://localhost:$Port/"
 $Listener = New-Object System.Net.HttpListener
 $Listener.Prefixes.Add($Prefix)
 $Listener.Start()
+[System.IO.File]::WriteAllText($PidFile, [string]$PID, $Utf8NoBom)
+$ShouldStop = $false
 
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host "  AI Reading Companion started!" -ForegroundColor Green
 Write-Host "  URL:      $Prefix" -ForegroundColor Yellow
+Write-Host "  PID:      $PID" -ForegroundColor Gray
 Write-Host "  Data Dir: $DataDir" -ForegroundColor Gray
 Write-Host "  Press Ctrl+C to stop the server." -ForegroundColor Gray
 Write-Host "======================================================" -ForegroundColor Cyan
@@ -284,7 +413,7 @@ if ($OpenBrowser) {
 }
 
 try {
-    while ($Listener.IsListening) {
+    while ($Listener.IsListening -and -not $ShouldStop) {
         $Context = $Listener.GetContext()
         $Req = $Context.Request
         $Res = $Context.Response
@@ -298,9 +427,21 @@ try {
                 continue
             }
 
+            if ($Path -eq "/api/shutdown" -and $Method -eq "POST") {
+                if (-not $Req.IsLocal) {
+                    Send-Json $Res '{"ok":false,"error":"Forbidden"}' 403
+                    continue
+                }
+                Send-Json $Res '{"ok":true,"stopping":true}'
+                $ShouldStop = $true
+                break
+            }
+
             if ($Path -eq "/api/health" -and $Method -eq "GET") {
                 $escapedDir = $DataDir.Replace('\', '\\')
-                Send-Json $Res "{`"ok`":true,`"port`":$Port,`"dataDir`":`"$escapedDir`"}"
+                $agHealth = Get-AntigravityBackendStatus
+                $agAvailStr = if ($agHealth.available) { "true" } else { "false" }
+                Send-Json $Res "{`"ok`":true,`"port`":$Port,`"pid`":$PID,`"dataDir`":`"$escapedDir`",`"antigravityAvailable`":$agAvailStr,`"antigravityMode`":`"$($agHealth.mode)`"}"
                 continue
             }
 
@@ -413,16 +554,27 @@ try {
             }
 
             if ($Path -eq "/api/antigravity/status" -and $Method -eq "GET") {
-                $avail = if (Test-AntigravityAvailable) { "true" } else { "false" }
-                Send-Json $Res "{`"available`":$avail}"
+                $forceRef = ($Req.Url.Query -match 'refresh=1')
+                $agStatus = Get-AntigravityBackendStatus -ForceRefresh:$forceRef
+                $avail = if ($agStatus.available) { "true" } else { "false" }
+                $signed = if ($agStatus.signedIn) { "true" } else { "false" }
+                Send-Json $Res "{`"available`":$avail,`"mode`":`"$($agStatus.mode)`",`"signedIn`":$signed}"
                 continue
             }
 
             if ($Path -eq "/api/antigravity/start" -and $Method -eq "POST") {
-                if (-not (Test-AntigravityAvailable)) {
-                    Send-Json $Res '{"ok":false,"error":"Antigravity 服务当前不可用，请确认从 Antigravity 内启动本服务"}' 503
+                $agStatus = Get-AntigravityBackendStatus
+                if (-not $agStatus.available) {
+                    $errMsg = if ($agStatus.mode -eq "agy_cli_unauthenticated") {
+                        "Antigravity CLI is installed but not signed in. Please run AI-Reader.bat (option 4) or run 'agy login' to sign in."
+                    } else {
+                        "Antigravity service is unavailable. Please launch via AI-Reader.bat (auto-installs Antigravity CLI) or start from inside Antigravity."
+                    }
+                    $escErr = ($errMsg -replace '\\', '\\\\' -replace '"', '\"')
+                    Send-Json $Res "{`"ok`":false,`"error`":`"$escErr`"}" 503
                     continue
                 }
+                $readToolName = if ($agStatus.mode -eq "agy_cli") { "view_file" } else { "read_file" }
                 $bodyBytes = Read-RequestBytes $Req
                 $bodyText = $Utf8NoBom.GetString($bodyBytes)
                 $jobReq = $JsonSerializer.DeserializeObject($bodyText)
@@ -436,7 +588,7 @@ try {
                 $tempDir = $null
                 $questionText = [string](Get-DictValue $jobReq "questionText" "")
                 $convTitle = "AI Reader · $taskType"
-                $guardrail = "CRITICAL: Do NOT call write_file, edit_file, run_command, exit_plan_mode, ask_question, or update_steps. Reply directly with ONLY a valid JSON object matching the schema below (no extra commentary)."
+                $guardrail = "CRITICAL: Do NOT call write_file, edit_file, write_to_file, replace_file_content, multi_replace_file_content, run_command, exit_plan_mode, ask_question, or update_steps. Reply directly with ONLY a valid JSON object matching the schema below (no extra commentary)."
                 $promptText = ""
 
                 if ($taskType -eq "ask" -or $taskType -eq "ask_voice") {
@@ -488,7 +640,7 @@ try {
                         $wavPath = Join-Path $tempDir "question.wav"
                         $wavBytes = [Convert]::FromBase64String($b64Audio)
                         [System.IO.File]::WriteAllBytes($wavPath, $wavBytes)
-                        $toolRule = "$guardrail Call ONLY read_file on this exact audio file path: $wavPath"
+                        $toolRule = "$guardrail Call ONLY $readToolName on this exact audio file path: $wavPath"
                         $taskBlock = "The learner recorded a spoken question (in Chinese, English, or the article's language: $artLang) in the WAV file at: $wavPath`nFirst transcribe their exact spoken question into ""user_question_transcript"", then answer it thoroughly in context of the anchored sentence."
                         $convTitle = "AI Reader Voice QA · $artTitle"
                     } else {
@@ -623,7 +775,7 @@ Output JSON Schema:
                     if ($taskType -eq "scan_toc") {
                         $convTitle = "AI Reader Scan TOC"
                         $promptText = @"
-$guardrail Call ONLY read_file on these exact JPEG image paths:
+$guardrail Call ONLY $readToolName on these exact JPEG image paths:
 $pathListText
 
 Inspect these pages from a multilingual PDF publication (magazine, book, journal, or research paper — Table of Contents / Contents pages).
@@ -640,7 +792,7 @@ Output JSON Schema:
                         $pageRangeLabel = [string](Get-DictValue $jobReq "pageRangeLabel" "")
                         $convTitle = "AI Reader Parse PDF ($pageRangeLabel)"
                         $promptText = @"
-$guardrail Call ONLY read_file on these exact JPEG image paths:
+$guardrail Call ONLY $readToolName on these exact JPEG image paths:
 $pathListText
 
 You are an expert multilingual editorial typesetter and reading tutor. The PDF may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.) and may be a magazine, book, journal, or paper.
@@ -674,73 +826,177 @@ Output JSON Schema:
                     continue
                 }
 
-                $createPayload = @{
-                    title = $convTitle
-                    model = $agModel
-                    tags = @("ai-reading-companion")
-                    prompt = @(@{ text = $promptText })
-                }
-                if (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_PROJECT_ID)) {
-                    $createPayload["projectId"] = $env:ANTIGRAVITY_PROJECT_ID
-                }
-                $createBody = $createPayload | ConvertTo-Json -Depth 6 -Compress
-                $createRes = Invoke-AntigravityService -MethodName "CreateConversation" -JsonBody $createBody
-                $convObj = Get-DictValue $createRes "conversation" $createRes
-                $convId = [string](Get-DictValue $convObj "id" "")
-                if ([string]::IsNullOrWhiteSpace($convId)) {
-                    if ($tempDir -and (Test-Path $tempDir)) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
-                    Send-Json $Res '{"ok":false,"error":"CreateConversation did not return an id"}' 500
+                if ($agStatus.mode -eq "conversation_service") {
+                    $createPayload = @{
+                        title = $convTitle
+                        model = $agModel
+                        tags = @("ai-reading-companion")
+                        prompt = @(@{ text = $promptText })
+                    }
+                    if (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_PROJECT_ID)) {
+                        $createPayload["projectId"] = $env:ANTIGRAVITY_PROJECT_ID
+                    }
+                    $createBody = $createPayload | ConvertTo-Json -Depth 6 -Compress
+                    $createRes = Invoke-AntigravityService -MethodName "CreateConversation" -JsonBody $createBody
+                    $convObj = Get-DictValue $createRes "conversation" $createRes
+                    $convId = [string](Get-DictValue $convObj "id" "")
+                    if ([string]::IsNullOrWhiteSpace($convId)) {
+                        if ($tempDir -and (Test-Path $tempDir)) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
+                        Send-Json $Res '{"ok":false,"error":"CreateConversation did not return an id"}' 500
+                        continue
+                    }
+
+                    $AntigravityJobs[$convId] = @{
+                        backend = "conversation_service"
+                        taskType = $taskType
+                        tempDir = $tempDir
+                        startedAt = [DateTime]::UtcNow
+                        sawRunning = $false
+                        questionText = $questionText
+                    }
+                    Send-Json $Res ("{`"ok`":true,`"jobId`":`"$convId`"}")
                     continue
                 }
 
-                $AntigravityJobs[$convId] = @{
+                # Standalone Antigravity CLI (agy) headless streaming backend
+                $cliModel = Resolve-AgyCliModel $agModel
+                $jobDir = if ($tempDir) { $tempDir } else { Join-Path $TmpJobsDir $jobUid }
+                if (-not (Test-Path $jobDir)) {
+                    New-Item -ItemType Directory -Force -Path $jobDir | Out-Null
+                }
+                $stdinFile = Join-Path $jobDir "stdin.jsonl"
+                $stdoutFile = Join-Path $jobDir "stdout.jsonl"
+                $stderrFile = Join-Path $jobDir "stderr.log"
+                $ndjsonLine = (@{
+                    event = "user"
+                    message = @{ content = $promptText }
+                } | ConvertTo-Json -Depth 6 -Compress) + "`n"
+                [System.IO.File]::WriteAllText($stdinFile, $ndjsonLine, $Utf8NoBom)
+
+                $cliArgs = @(
+                    "--input-format", "stream-json",
+                    "--output-format", "stream-json",
+                    "--model", $cliModel,
+                    "--disable-slash-commands",
+                    "--print-timeout", "180s"
+                )
+                $proc = Start-Process -FilePath $agStatus.agyPath -ArgumentList $cliArgs -WorkingDirectory $RootDir -RedirectStandardInput $stdinFile -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile -WindowStyle Hidden -PassThru
+                $AntigravityJobs[$jobUid] = @{
+                    backend = "agy_cli"
+                    process = $proc
+                    stdoutFile = $stdoutFile
+                    stderrFile = $stderrFile
                     taskType = $taskType
-                    tempDir = $tempDir
+                    tempDir = $jobDir
                     startedAt = [DateTime]::UtcNow
-                    sawRunning = $false
                     questionText = $questionText
                 }
-                Send-Json $Res ("{`"ok`":true,`"jobId`":`"$convId`"}")
+                Send-Json $Res ("{`"ok`":true,`"jobId`":`"$jobUid`"}")
                 continue
             }
 
             if ($Path -match "^/api/antigravity/poll/([^/]+)$" -and $Method -eq "GET") {
                 $jobId = [System.Uri]::UnescapeDataString($Matches[1])
-                $job = if ($AntigravityJobs.ContainsKey($jobId)) { $AntigravityJobs[$jobId] } else { @{ taskType = "ask"; tempDir = $null; startedAt = [DateTime]::UtcNow; sawRunning = $false; questionText = "" } }
+                $job = if ($AntigravityJobs.ContainsKey($jobId)) { $AntigravityJobs[$jobId] } else { @{ backend = "conversation_service"; taskType = "ask"; tempDir = $null; startedAt = [DateTime]::UtcNow; sawRunning = $false; questionText = "" } }
 
-                $getBody = (@{ conversationId = $jobId } | ConvertTo-Json -Compress)
-                $convRes = Invoke-AntigravityService -MethodName "GetConversation" -JsonBody $getBody
-                $convObj = Get-DictValue $convRes "conversation" $convRes
-                $stateObj = Get-DictValue $convObj "state" @{}
-                $runState = [string](Get-DictValue $stateObj "runState" "RUN_STATE_IDLE")
-                if ($runState -eq "RUN_STATE_RUNNING") {
-                    $job.sawRunning = $true
-                }
+                $reply = ""
+                $cliError = ""
 
-                $reply = Get-AntigravityReplyText $jobId
-                $elapsedSec = ([DateTime]::UtcNow - $job.startedAt).TotalSeconds
-                $isDone = ($runState -eq "RUN_STATE_IDLE") -and (
-                    (-not [string]::IsNullOrWhiteSpace($reply)) -or
-                    ($job.sawRunning -and $elapsedSec -gt 2) -or
-                    ($elapsedSec -gt 25)
-                )
+                if ($job.backend -eq "agy_cli") {
+                    $elapsedSec = ([DateTime]::UtcNow - $job.startedAt).TotalSeconds
+                    if (-not $job.process.HasExited) {
+                        if ($elapsedSec -gt 190) {
+                            try { $job.process.Kill() } catch {}
+                            try { $job.process.Dispose() } catch {}
+                            if ($job.tempDir -and (Test-Path $job.tempDir)) {
+                                Remove-Item -Recurse -Force $job.tempDir -ErrorAction SilentlyContinue
+                            }
+                            if ($AntigravityJobs.ContainsKey($jobId)) { $AntigravityJobs.Remove($jobId) }
+                            Send-Json $Res '{"done":true,"ok":false,"error":"Antigravity CLI timed out"}'
+                            continue
+                        }
+                        Send-Json $Res '{"done":false,"state":"RUN_STATE_RUNNING"}'
+                        continue
+                    }
 
-                if (-not $isDone) {
-                    Send-Json $Res ("{`"done`":false,`"state`":`"$runState`"}")
-                    continue
-                }
+                    $resultStatus = ""
+                    if (Test-Path $job.stdoutFile) {
+                        try {
+                            $outLines = Read-LinesShared $job.stdoutFile
+                            for ($oi = $outLines.Count - 1; $oi -ge 0; $oi--) {
+                                $oLine = $outLines[$oi]
+                                if ([string]::IsNullOrWhiteSpace($oLine)) { continue }
+                                try {
+                                    $evObj = $JsonSerializer.DeserializeObject($oLine)
+                                    if ($evObj -and [string](Get-DictValue $evObj "event" "") -eq "result") {
+                                        $resObj = Get-DictValue $evObj "result" @{}
+                                        $resultStatus = [string](Get-DictValue $resObj "status" "")
+                                        $reply = [string](Get-DictValue $resObj "response" "")
+                                        $cliError = [string](Get-DictValue $resObj "error" "")
+                                        break
+                                    }
+                                } catch {}
+                            }
+                        } catch {}
+                    }
+                    if ([string]::IsNullOrWhiteSpace($cliError) -and (Test-Path $job.stderrFile)) {
+                        try {
+                            $errRaw = [System.IO.File]::ReadAllText($job.stderrFile, $Utf8NoBom).Trim()
+                            if ($errRaw) {
+                                $cliError = if ($errRaw.Length -gt 400) { $errRaw.Substring(0, 400) } else { $errRaw }
+                            }
+                        } catch {}
+                    }
 
-                # Best-effort archive so temporary tutor conversations don't clutter the sidebar
-                try {
-                    $archBody = (@{ conversationId = $jobId; annotations = @{ archived = $true } } | ConvertTo-Json -Depth 4 -Compress)
-                    $null = Invoke-AntigravityService -MethodName "UpdateConversation" -JsonBody $archBody
-                } catch {}
+                    try { $job.process.Dispose() } catch {}
+                    if ($job.tempDir -and (Test-Path $job.tempDir)) {
+                        Remove-Item -Recurse -Force $job.tempDir -ErrorAction SilentlyContinue
+                    }
+                    if ($AntigravityJobs.ContainsKey($jobId)) {
+                        $AntigravityJobs.Remove($jobId)
+                    }
 
-                if ($job.tempDir -and (Test-Path $job.tempDir)) {
-                    Remove-Item -Recurse -Force $job.tempDir -ErrorAction SilentlyContinue
-                }
-                if ($AntigravityJobs.ContainsKey($jobId)) {
-                    $AntigravityJobs.Remove($jobId)
+                    if ($resultStatus -ne "SUCCESS" -and [string]::IsNullOrWhiteSpace($reply)) {
+                        $msg = if ($cliError) { "Antigravity CLI failed: $cliError" } else { "Antigravity CLI returned status '$resultStatus' with empty response" }
+                        $escMsg = ($msg -replace '\\', '\\\\' -replace '"', '\"' -replace "`r|`n", " ")
+                        Send-Json $Res "{`"done`":true,`"ok`":false,`"error`":`"$escMsg`"}"
+                        continue
+                    }
+                } else {
+                    $getBody = (@{ conversationId = $jobId } | ConvertTo-Json -Compress)
+                    $convRes = Invoke-AntigravityService -MethodName "GetConversation" -JsonBody $getBody
+                    $convObj = Get-DictValue $convRes "conversation" $convRes
+                    $stateObj = Get-DictValue $convObj "state" @{}
+                    $runState = [string](Get-DictValue $stateObj "runState" "RUN_STATE_IDLE")
+                    if ($runState -eq "RUN_STATE_RUNNING") {
+                        $job.sawRunning = $true
+                    }
+
+                    $reply = Get-AntigravityReplyText $jobId
+                    $elapsedSec = ([DateTime]::UtcNow - $job.startedAt).TotalSeconds
+                    $isDone = ($runState -eq "RUN_STATE_IDLE") -and (
+                        (-not [string]::IsNullOrWhiteSpace($reply)) -or
+                        ($job.sawRunning -and $elapsedSec -gt 2) -or
+                        ($elapsedSec -gt 25)
+                    )
+
+                    if (-not $isDone) {
+                        Send-Json $Res ("{`"done`":false,`"state`":`"$runState`"}")
+                        continue
+                    }
+
+                    # Best-effort archive so temporary tutor conversations don't clutter the sidebar
+                    try {
+                        $archBody = (@{ conversationId = $jobId; annotations = @{ archived = $true } } | ConvertTo-Json -Depth 4 -Compress)
+                        $null = Invoke-AntigravityService -MethodName "UpdateConversation" -JsonBody $archBody
+                    } catch {}
+
+                    if ($job.tempDir -and (Test-Path $job.tempDir)) {
+                        Remove-Item -Recurse -Force $job.tempDir -ErrorAction SilentlyContinue
+                    }
+                    if ($AntigravityJobs.ContainsKey($jobId)) {
+                        $AntigravityJobs.Remove($jobId)
+                    }
                 }
 
                 $cleanJson = Extract-JsonPayload $reply
@@ -907,6 +1163,24 @@ Output JSON Schema:
         }
     }
 } finally {
+    foreach ($jk in @($AntigravityJobs.Keys)) {
+        $j = $AntigravityJobs[$jk]
+        if ($j -and $j.backend -eq "agy_cli" -and $j.process) {
+            try { if (-not $j.process.HasExited) { $j.process.Kill() } } catch {}
+            try { $j.process.Dispose() } catch {}
+        }
+        if ($j -and $j.tempDir -and (Test-Path $j.tempDir)) {
+            Remove-Item -Recurse -Force $j.tempDir -ErrorAction SilentlyContinue
+        }
+    }
+    if (Test-Path $PidFile) {
+        try {
+            $recorded = ([System.IO.File]::ReadAllText($PidFile, $Utf8NoBom)).Trim()
+            if ($recorded -eq [string]$PID) {
+                Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
     if ($Listener.IsListening) {
         $Listener.Stop()
     }

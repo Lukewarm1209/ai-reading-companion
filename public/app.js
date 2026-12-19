@@ -293,9 +293,16 @@
 
   function updateApiStatusIndicator() {
     const s = window.GeminiService.getSettings();
+    const agMode = window.GeminiService.getAntigravityMode ? window.GeminiService.getAntigravityMode() : "none";
     if (window.GeminiService.isUsingAntigravity()) {
       el.apiStatusDot.classList.add("ready");
-      if (el.apiStatusLabel) el.apiStatusLabel.textContent = "Antigravity Ultra";
+      if (el.apiStatusLabel) {
+        el.apiStatusLabel.textContent = "Antigravity Ultra";
+        el.apiStatusLabel.title = agMode === "agy_cli" ? "Antigravity CLI standalone backend" : "Antigravity Session backend";
+      }
+    } else if (s.aiProvider === "antigravity" && agMode === "agy_cli_unauthenticated") {
+      el.apiStatusDot.classList.remove("ready");
+      if (el.apiStatusLabel) el.apiStatusLabel.textContent = "Antigravity 未登录";
     } else if (s.apiKey) {
       el.apiStatusDot.classList.add("ready");
       if (el.apiStatusLabel) el.apiStatusLabel.textContent = "API 已配置";

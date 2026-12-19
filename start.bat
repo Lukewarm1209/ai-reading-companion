@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Economist Gemini Reader ^& Tutor
-echo Starting Economist Gemini Reader on http://localhost:8765 ...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0server.ps1" -Port 8765 -OpenBrowser
-pause
+REM Legacy entry point kept for compatibility; delegates to the unified manager.
+title AI Reading Companion
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0manage-reader.ps1" %*
+if errorlevel 1 pause

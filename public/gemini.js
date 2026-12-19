@@ -22,6 +22,7 @@ window.GeminiService = (function () {
   };
 
   let antigravityAvailable = false;
+  let antigravityMode = "none";
 
   const DEPRECATED_TTS_MODELS = new Set([
     "gemini-2.5-flash-preview-tts",
@@ -69,20 +70,28 @@ window.GeminiService = (function () {
     return s;
   }
 
-  async function checkAntigravityStatus() {
+  async function checkAntigravityStatus(forceRefresh = false) {
     try {
-      const res = await fetch("/api/antigravity/status");
+      const url = forceRefresh ? "/api/antigravity/status?refresh=1" : "/api/antigravity/status";
+      const res = await fetch(url);
       if (!res.ok) {
         antigravityAvailable = false;
+        antigravityMode = "none";
         return false;
       }
       const data = await res.json();
       antigravityAvailable = Boolean(data && data.available);
+      antigravityMode = (data && data.mode) || (antigravityAvailable ? "conversation_service" : "none");
       return antigravityAvailable;
     } catch {
       antigravityAvailable = false;
+      antigravityMode = "none";
       return false;
     }
+  }
+
+  function getAntigravityMode() {
+    return antigravityMode;
   }
 
   function isUsingAntigravity() {
@@ -218,9 +227,12 @@ window.GeminiService = (function () {
   async function testConnection() {
     const s = getSettings();
     if (s.aiProvider === "antigravity") {
-      const avail = await checkAntigravityStatus();
+      const avail = await checkAntigravityStatus(true);
       if (!avail) {
-        throw new Error("当前未检测到本地 Antigravity 服务，请确认从 Antigravity 内启动本应用，或切换为 Gemini API Key 模式。");
+        if (antigravityMode === "agy_cli_unauthenticated") {
+          throw new Error("检测到已安装 Antigravity CLI，但尚未登录。请双击根目录 AI-Reader.bat 选择 [4] 完成登录，或切换为 Gemini API Key 模式。");
+        }
+        throw new Error("当前未检测到可用的 Antigravity 服务。请双击根目录 AI-Reader.bat 自动配置 Antigravity CLI，或切换为 Gemini API Key 模式。");
       }
       const ping = await runAntigravityJob({
         taskType: "ask",
@@ -233,7 +245,8 @@ window.GeminiService = (function () {
         recentHistory: [],
       });
       const replyPreview = (ping?.spoken_reply || ping?.answer_markdown || "OK").slice(0, 40);
-      return `Antigravity Ultra 引擎连接成功！（模型: ${s.antigravityModel || "flash"} · 免 API Key · 返回: ${replyPreview}）`;
+      const modeLabel = antigravityMode === "agy_cli" ? "Antigravity CLI" : "Antigravity Session";
+      return `Antigravity Ultra 引擎连接成功！（通道: ${modeLabel} · 模型: ${s.antigravityModel || "flash"} · 免 API Key · 返回: ${replyPreview}）`;
     }
     ensureApiKey();
     const discovered = await discoverModels(true);
@@ -818,6 +831,7 @@ ${langGuide}
     getSettings,
     saveSettings,
     checkAntigravityStatus,
+    getAntigravityMode,
     isUsingAntigravity,
     testConnection,
     scanTableOfContents,
