@@ -258,6 +258,7 @@ Invoke-TestCase "TC-046" "Eye-friendly palette, 4-theme Sage support & zero red 
     $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
     Assert-True ($css -notmatch '#e3120b|227,\s*18,\s*11') "Found harsh bright red literal in styles.css"
     Assert-True ($css -match 'body\.sage-mode' -and $css -match 'body\.sepia-mode' -and $css -match 'body\.dark-mode') "Missing eye-care theme classes in styles.css"
+    Assert-True ($css -match 'color-scheme:\s*dark' -and $css -match '--accent-solid:' -and $css -match '--seg-active-bg:') "Missing calibrated Dark Mode elevation/contrast tokens in styles.css"
     Assert-True ($html -match 'data-theme-pick="sage"') "Missing Sage eye-care theme button in index.html"
     Assert-True ($appJs -match 'classList\.toggle\("sage-mode"') "Missing sage-mode toggle in app.js"
     Assert-True ($appJs -notmatch 'activateKaraokeOnSentence|highlightKaraokeAtChar') "Word-level karaoke red highlight hook still present in app.js"
