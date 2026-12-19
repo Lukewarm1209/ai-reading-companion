@@ -238,6 +238,18 @@ Invoke-TestCase "TC-045" "Grammar / Meaning / Vocab study modes stay silent by d
     Assert-True ($appJs -match 'data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true\)') "Manual bubble replay button missing"
 }
 
+Invoke-TestCase "TC-046" "Eye-friendly palette, 4-theme Sage support & zero red word highlight during TTS" {
+    $css = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\styles.css"), [System.Text.Encoding]::UTF8)
+    $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
+    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    Assert-True ($css -notmatch '#e3120b|227,\s*18,\s*11') "Found harsh bright red literal in styles.css"
+    Assert-True ($css -match 'body\.sage-mode' -and $css -match 'body\.sepia-mode' -and $css -match 'body\.dark-mode') "Missing eye-care theme classes in styles.css"
+    Assert-True ($html -match 'data-theme-pick="sage"') "Missing Sage eye-care theme button in index.html"
+    Assert-True ($appJs -match 'classList\.toggle\("sage-mode"') "Missing sage-mode toggle in app.js"
+    Assert-True ($appJs -notmatch 'activateKaraokeOnSentence|highlightKaraokeAtChar') "Word-level karaoke red highlight hook still present in app.js"
+    Assert-True ($css -notmatch '\.ed-karaoke-word\.speaking\s*\{[^}]*background:\s*var\(--econ-red\)') "Red background still applied to .ed-karaoke-word.speaking"
+}
+
 # ============================================================
 # Start Isolated Test Server Instance for Suites 2-6
 # ============================================================

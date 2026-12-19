@@ -150,6 +150,19 @@ class StaticAndFrontendContractTests(unittest.TestCase):
                 self.assertRegex(call, r"autoSpeak:\s*false", f"Missing autoSpeak: false in {call}")
         self.assertRegex(app_js, r"data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true\)")
 
+    def test_tc046_eye_friendly_themes_and_no_red_word_highlight(self):
+        css = (ROOT_DIR / "public" / "styles.css").read_text(encoding="utf-8")
+        html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"#e3120b|227,\s*18,\s*11", css, re.IGNORECASE))
+        self.assertIn("body.sage-mode", css)
+        self.assertIn("body.sepia-mode", css)
+        self.assertIn("body.dark-mode", css)
+        self.assertIn('data-theme-pick="sage"', html)
+        self.assertIn('classList.toggle("sage-mode"', app_js)
+        self.assertIsNone(re.search(r"activateKaraokeOnSentence|highlightKaraokeAtChar", app_js))
+        self.assertIsNone(re.search(r"\.ed-karaoke-word\.speaking\s*\{[^}]*background:\s*var\(--econ-red\)", css))
+
 
 class ServerMacApiTests(unittest.TestCase):
     @classmethod

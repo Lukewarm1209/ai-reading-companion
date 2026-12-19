@@ -1810,64 +1810,9 @@
     }
   }
 
-  // P0 #4: Word-level karaoke highlighting on the active sentence during browser TTS
+  // Word-level red karaoke highlighting is disabled during TTS so sentence text stays steady and eye-friendly.
   function clearActiveKaraoke() {
-    if (activeKaraokeSentIdx < 0 || !el.articleContainer) {
-      activeKaraokeSentIdx = -1;
-      return;
-    }
-    const prevIdx = activeKaraokeSentIdx;
     activeKaraokeSentIdx = -1;
-    const span = el.articleContainer.querySelector(`.ed-sentence[data-sent-idx="${prevIdx}"] .ed-sent-body`);
-    const sentObj = flatSentences[prevIdx];
-    if (span && sentObj) {
-      span.innerHTML = renderSentenceBodyWithVocab(sentObj.en);
-    }
-  }
-
-  function activateKaraokeOnSentence(sentIdx, rawText) {
-    clearActiveKaraoke();
-    if (!el.articleContainer) return;
-    const bodySpan = el.articleContainer.querySelector(`.ed-sentence[data-sent-idx="${sentIdx}"] .ed-sent-body`);
-    if (!bodySpan) return;
-    activeKaraokeSentIdx = sentIdx;
-    const text = String(rawText || "");
-    // Tokenize into CJK individual characters or non-whitespace word runs so both Latin & CJK scripts highlight smoothly
-    const tokenRe = /([\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]|\S+|\s+)/g;
-    let html = "";
-    let m;
-    while ((m = tokenRe.exec(text)) !== null) {
-      const tok = m[0];
-      const start = m.index;
-      const end = start + tok.length;
-      if (/^\s+$/.test(tok)) {
-        html += escapeHtml(tok);
-      } else {
-        html += `<span class="ed-karaoke-word" data-cstart="${start}" data-cend="${end}">${escapeHtml(tok)}</span>`;
-      }
-    }
-    bodySpan.innerHTML = html;
-  }
-
-  function highlightKaraokeAtChar(sentIdx, charIndex) {
-    if (sentIdx !== activeKaraokeSentIdx || !el.articleContainer) return;
-    const words = el.articleContainer.querySelectorAll(
-      `.ed-sentence[data-sent-idx="${sentIdx}"] .ed-karaoke-word`
-    );
-    let matchedNode = null;
-    for (const w of words) {
-      w.classList.remove("speaking");
-      const s = parseInt(w.getAttribute("data-cstart"), 10);
-      const e = parseInt(w.getAttribute("data-cend"), 10);
-      if (!matchedNode && charIndex >= s && charIndex < e) {
-        matchedNode = w;
-      } else if (!matchedNode && s >= charIndex) {
-        matchedNode = w;
-      }
-    }
-    if (matchedNode) {
-      matchedNode.classList.add("speaking");
-    }
   }
 
   async function selectArticle(articleId, switchToReader = false) {
@@ -2345,9 +2290,7 @@
       !navigator.webdriver && window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
     if (voices.length > 0) {
       window.speechSynthesis.cancel();
-      if (karaokeSentIdx >= 0) {
-        activateKaraokeOnSentence(karaokeSentIdx, text);
-      }
+      // Keep steady sentence-level highlight without flashing word-level red highlights for eye comfort
       const utter = new SpeechSynthesisUtterance(text);
       const chosenVoice = pickPreferredBrowserVoice(voices, langCode);
       if (chosenVoice) {
@@ -2357,14 +2300,6 @@
         utter.lang = langCode;
       }
       utter.rate = rate || 1.0;
-      if (karaokeSentIdx >= 0) {
-        utter.onboundary = (ev) => {
-          if (myToken !== undefined && myToken !== playbackSessionToken) return;
-          if (!ev.name || ev.name === "word") {
-            highlightKaraokeAtChar(karaokeSentIdx, ev.charIndex || 0);
-          }
-        };
-      }
       utter.onend = () => {
         if (myToken !== undefined && myToken !== playbackSessionToken) return;
         clearActiveKaraoke();
@@ -4727,15 +4662,22 @@
     const defaults = {
       theme: legacyDark ? "dark" : "light",
       fontSize: 19,
-      lineHeight: "1.82",
+      lineHeight: "1.88",
       fontStyle: "serif",
-      maxWidth: "760px",
+      maxWidth: "720px",
       blurZh: false,
       tutorCollapsed: false,
     };
     try {
       const saved = JSON.parse(localStorage.getItem(TYPO_STORAGE_KEY) || "{}");
-      return { ...defaults, ...saved };
+      const merged = { ...defaults, ...saved };
+      // Normalize legacy line-height and measure presets cleanly onto the eye-friendly presets
+      if (merged.lineHeight === "1.6") merged.lineHeight = "1.65";
+      if (merged.lineHeight === "1.82") merged.lineHeight = "1.88";
+      if (merged.lineHeight === "2.08") merged.lineHeight = "2.12";
+      if (merged.maxWidth === "760px") merged.maxWidth = "720px";
+      if (merged.maxWidth === "940px") merged.maxWidth = "920px";
+      return merged;
     } catch {
       return defaults;
     }
@@ -4749,8 +4691,10 @@
 
     document.body.classList.toggle("dark-mode", s.theme === "dark");
     document.body.classList.toggle("sepia-mode", s.theme === "sepia");
+    document.body.classList.toggle("sage-mode", s.theme === "sage");
     if (el.themeIcon) {
-      el.themeIcon.textContent = s.theme === "dark" ? "☀️" : s.theme === "sepia" ? "🌙" : "📜";
+      el.themeIcon.textContent =
+        s.theme === "dark" ? "☀️" : s.theme === "sage" ? "🌙" : s.theme === "sepia" ? "🌿" : "📜";
     }
 
     document.documentElement.style.setProperty("--reader-font-size", `${s.fontSize}px`);
@@ -5643,12 +5587,20 @@
       document.body.classList.remove("alt-peeking");
     });
 
-    // Topbar 3-Way Theme Cycle (Light Paper -> Warm Sepia -> Dark -> Light Paper)
+    // Topbar 4-Way Eye-Care Theme Cycle (Soft Paper -> Warm Sepia -> Soft Sage -> Warm Dark -> Soft Paper)
     el.btnThemeToggle.addEventListener("click", () => {
       const cur = getTypographySettings().theme;
-      const next = cur === "light" ? "sepia" : cur === "sepia" ? "dark" : "light";
+      const next =
+        cur === "light" ? "sepia" : cur === "sepia" ? "sage" : cur === "sage" ? "dark" : "light";
       applyTypographySettings({ theme: next });
-      const label = next === "sepia" ? "📜 暖羊皮纸护眼主题" : next === "dark" ? "🌙 暗夜专注主题" : "☀️ 纸质亮色主题";
+      const label =
+        next === "sepia"
+          ? "📜 暖羊皮纸护眼主题"
+          : next === "sage"
+          ? "🌿 柔豆沙绿护眼主题"
+          : next === "dark"
+          ? "🌙 柔和暗夜主题"
+          : "☀️ 柔和米白纸质主题";
       showToast(`已切换至：${label}`);
     });
 

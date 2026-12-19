@@ -35,7 +35,7 @@
         <span>📓 生词本</span>
         <span id="vocabCountBadge" class="pill-count">0</span>
       </button>
-      <button id="btnThemeToggle" class="btn btn-ghost btn-icon-only" title="切换阅读主题（纸质 / 羊皮纸 / 暗色）">
+      <button id="btnThemeToggle" class="btn btn-ghost btn-icon-only" title="切换护眼主题（柔纸 / 羊皮纸 / 护眼绿 / 暗色）">
         <span id="themeIcon">📜</span>
       </button>
       <button id="btnSettings" class="btn btn-outline" title="配置 AI 引擎（默认 Antigravity 免 Key）与语音参数">
@@ -436,13 +436,14 @@
     </div>
   </div>
 
-  <!-- Floating Typography, Sepia Theme, Focus & Shortcuts Popover -->
+  <!-- Floating Typography, Eye-Care Theme, Focus & Shortcuts Popover -->
   <div id="typographyPopover" class="studio-popover typography-popover hidden">
     <div class="typo-row">
       <span class="typo-label">阅读主题</span>
       <div class="typo-seg">
-        <button type="button" data-theme-pick="light" class="active">☀️ 纸质</button>
+        <button type="button" data-theme-pick="light" class="active">☀️ 柔纸</button>
         <button type="button" data-theme-pick="sepia">📜 羊皮纸</button>
+        <button type="button" data-theme-pick="sage">🌿 护眼绿</button>
         <button type="button" data-theme-pick="dark">🌙 暗色</button>
       </div>
     </div>
@@ -457,9 +458,9 @@
     <div class="typo-row">
       <span class="typo-label">行距松紧</span>
       <div class="typo-seg">
-        <button type="button" data-lh-pick="1.6">紧凑</button>
-        <button type="button" data-lh-pick="1.82" class="active">舒适</button>
-        <button type="button" data-lh-pick="2.08">宽松</button>
+        <button type="button" data-lh-pick="1.65">紧凑</button>
+        <button type="button" data-lh-pick="1.88" class="active">舒适</button>
+        <button type="button" data-lh-pick="2.12">宽松</button>
       </div>
     </div>
     <div class="typo-row">
@@ -472,8 +473,8 @@
     <div class="typo-row">
       <span class="typo-label">版心宽度</span>
       <div class="typo-seg">
-        <button type="button" data-width-pick="760px" class="active">标准</button>
-        <button type="button" data-width-pick="940px">宽屏</button>
+        <button type="button" data-width-pick="720px" class="active">标准</button>
+        <button type="button" data-width-pick="920px">宽屏</button>
       </div>
     </div>
     <div class="typo-shortcuts-box">
