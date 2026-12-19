@@ -164,6 +164,14 @@ window.GeminiService = (function () {
     return err;
   }
 
+  function cancelAntigravityJob(jobId) {
+    if (!jobId) return Promise.resolve();
+    return fetch(`/api/antigravity/cancel/${encodeURIComponent(jobId)}`, {
+      method: "POST",
+      keepalive: true,
+    }).catch(() => {});
+  }
+
   async function runAntigravityJob(payload, options = {}) {
     const signal = options.signal || null;
     if (signal && signal.aborted) {
@@ -181,6 +189,20 @@ window.GeminiService = (function () {
     }
 
     const jobId = startData.jobId;
+    let cancelNotified = false;
+    const notifyBackendCancel = () => {
+      if (cancelNotified) return;
+      cancelNotified = true;
+      cancelAntigravityJob(jobId);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        notifyBackendCancel();
+        throw makeAbortError();
+      }
+      signal.addEventListener("abort", notifyBackendCancel, { once: true });
+    }
+
     const pollMs =
       typeof options.pollIntervalMs === "number"
         ? options.pollIntervalMs
@@ -189,44 +211,60 @@ window.GeminiService = (function () {
         : 250;
     let lastPartial = "";
     const deadline = Date.now() + 240000;
-    while (Date.now() < deadline) {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(resolve, pollMs);
-        if (signal) {
-          const onAbort = () => {
-            clearTimeout(timer);
-            reject(makeAbortError());
-          };
-          if (signal.aborted) {
-            onAbort();
-            return;
+    try {
+      while (Date.now() < deadline) {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, pollMs);
+          if (signal) {
+            const onAbort = () => {
+              clearTimeout(timer);
+              notifyBackendCancel();
+              reject(makeAbortError());
+            };
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
+            signal.addEventListener("abort", onAbort, { once: true });
           }
-          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        const pollRes = await fetch(`/api/antigravity/poll/${encodeURIComponent(jobId)}`, { signal });
+        const pollData = await pollRes.json().catch(() => ({}));
+        if (pollData && pollData.cancelled) {
+          throw makeAbortError();
         }
-      });
-      const pollRes = await fetch(`/api/antigravity/poll/${encodeURIComponent(jobId)}`, { signal });
-      const pollData = await pollRes.json().catch(() => ({}));
-      if (!pollRes.ok) {
-        throw new Error(pollData.error || `轮询 Antigravity 状态失败 (HTTP ${pollRes.status})`);
-      }
-      if (!pollData.done && options.onStreamDelta && typeof pollData.partialText === "string") {
-        if (pollData.partialText && pollData.partialText !== lastPartial) {
-          lastPartial = pollData.partialText;
-          try {
-            options.onStreamDelta(pollData.partialText);
-          } catch {
-            // Ignore UI stream callback errors so polling continues cleanly
+        if (!pollRes.ok) {
+          throw new Error(pollData.error || `轮询 Antigravity 状态失败 (HTTP ${pollRes.status})`);
+        }
+        if (!pollData.done && options.onStreamDelta && typeof pollData.partialText === "string") {
+          if (pollData.partialText && pollData.partialText !== lastPartial) {
+            lastPartial = pollData.partialText;
+            try {
+              options.onStreamDelta(pollData.partialText);
+            } catch {
+              // Ignore UI stream callback errors so polling continues cleanly
+            }
           }
         }
-      }
-      if (pollData.done) {
-        if (!pollData.ok) {
-          throw new Error(pollData.error || "Antigravity 解析失败");
+        if (pollData.done) {
+          if (!pollData.ok) {
+            throw new Error(pollData.error || "Antigravity 解析失败");
+          }
+          return pollData.result;
         }
-        return pollData.result;
+      }
+      notifyBackendCancel();
+      throw new Error("Antigravity 解析超时（超过 180 秒），请重试。");
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        notifyBackendCancel();
+      }
+      throw err;
+    } finally {
+      if (signal) {
+        signal.removeEventListener("abort", notifyBackendCancel);
       }
     }
-    throw new Error("Antigravity 解析超时（超过 180 秒），请重试。");
   }
 
   // Relay through same-origin /api/gemini-proxy so built-in WebViews & system proxies always work
@@ -439,7 +477,7 @@ If printed page numbers appear, return them accurately.`;
 
   // Parse multi-column PDF pages in any language into structured sentence-indexed articles
   // Function name retained for backward compatibility.
-  async function parseEconomistPages(inlineParts, pageRangeLabel) {
+  async function parseEconomistPages(inlineParts, pageRangeLabel, options = {}) {
     const s = ensureApiKey();
     const systemPrompt = `You are an expert multilingual editorial typesetter and reading tutor. The PDF may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.) and may be a magazine, book, journal, or academic paper.
 Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL editorial articles/sections in exact reading order:
@@ -533,7 +571,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
         temperature: 0.15,
         maxOutputTokens: 32768,
       },
-    });
+    }, { signal: options.signal || null });
 
     const rawText = extractTextFromResponse(data);
     const parsed = JSON.parse(rawText);
@@ -541,7 +579,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
   }
 
   // Fast text-layer PDF page parser for Gemini API (zero image upload overhead)
-  async function parseEconomistPagesText(pagesText, pageRangeLabel) {
+  async function parseEconomistPagesText(pagesText, pageRangeLabel, options = {}) {
     const s = ensureApiKey();
     const systemPrompt = `You are an expert multilingual editorial typesetter and reading tutor. The extracted PDF text below (${pageRangeLabel}) may be in ANY language.
 Extract ALL editorial articles/sections in exact reading order:
@@ -620,7 +658,7 @@ Extract ALL editorial articles/sections in exact reading order:
         temperature: 0.15,
         maxOutputTokens: 32768,
       },
-    });
+    }, { signal: options.signal || null });
     const parsed = JSON.parse(extractTextFromResponse(data));
     return parsed.articles || [];
   }
@@ -640,29 +678,35 @@ Extract ALL editorial articles/sections in exact reading order:
     }).catch(() => {});
   }
 
-  async function parsePdfTextViaAntigravity({ pagesText, pageRangeLabel, fastParse = true }) {
+  async function parsePdfTextViaAntigravity({ pagesText, pageRangeLabel, fastParse = true, signal = null }) {
     const s = getSettings();
-    const res = await runAntigravityJob({
-      taskType: "parse_pdf_text",
-      model: s.antigravityModel || "flash",
-      pagesText: pagesText || "",
-      pageRangeLabel: pageRangeLabel || "",
-      fastParse,
-    });
+    const res = await runAntigravityJob(
+      {
+        taskType: "parse_pdf_text",
+        model: s.antigravityModel || "flash",
+        pagesText: pagesText || "",
+        pageRangeLabel: pageRangeLabel || "",
+        fastParse,
+      },
+      { signal }
+    );
     return (res && res.articles) || [];
   }
 
-  async function parsePdfViaAntigravity({ pdfName, pdfBase64, pages, pageRangeLabel, fastParse = true }) {
+  async function parsePdfViaAntigravity({ pdfName, pdfBase64, pages, pageRangeLabel, fastParse = true, signal = null }) {
     const s = getSettings();
-    const res = await runAntigravityJob({
-      taskType: "parse_pdf",
-      model: s.antigravityModel || "flash",
-      pdfName: pdfName || "",
-      pdfBase64: pdfBase64 || "",
-      pages: pages || [],
-      pageRangeLabel: pageRangeLabel || "",
-      fastParse,
-    });
+    const res = await runAntigravityJob(
+      {
+        taskType: "parse_pdf",
+        model: s.antigravityModel || "flash",
+        pdfName: pdfName || "",
+        pdfBase64: pdfBase64 || "",
+        pages: pages || [],
+        pageRangeLabel: pageRangeLabel || "",
+        fastParse,
+      },
+      { signal }
+    );
     return (res && res.articles) || [];
   }
 
@@ -680,13 +724,16 @@ Extract ALL editorial articles/sections in exact reading order:
   async function parseRawTextArticle(rawText, customTitle = "", options = {}) {
     if (isUsingAntigravity()) {
       const s = getSettings();
-      return runAntigravityJob({
-        taskType: "parse_text",
-        model: s.antigravityModel || "flash",
-        rawText,
-        customTitle,
-        fastParse: options.fastParse !== false,
-      });
+      return runAntigravityJob(
+        {
+          taskType: "parse_text",
+          model: s.antigravityModel || "flash",
+          rawText,
+          customTitle,
+          fastParse: options.fastParse !== false,
+        },
+        { signal: options.signal || null }
+      );
     }
     const s = ensureApiKey();
     const prompt = `You are a multilingual editorial parser and reading tutor. The article below may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.).
@@ -757,7 +804,7 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
         temperature: 0.15,
         maxOutputTokens: 16384,
       },
-    });
+    }, { signal: options.signal || null });
 
     return JSON.parse(extractTextFromResponse(data));
   }
@@ -1409,6 +1456,7 @@ Return concise fields:
     scanTableOfContents,
     scanTocViaAntigravity,
     warmAntigravityWorkers,
+    cancelAntigravityJob,
     parseEconomistPages,
     parseEconomistPagesText,
     parsePdfViaAntigravity,

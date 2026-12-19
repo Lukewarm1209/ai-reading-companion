@@ -56,6 +56,8 @@ AGY_WORKER_POOL = []
 AGY_STATUS_CACHE = {"checked_at": 0.0, "result": None}
 AGY_AUTH_REFRESHING = False
 SHELF_INDEX_CACHE = {"signature": "", "json": ""}
+SEARCH_CORPUS_CACHE = {"signature": "", "docs": []}
+CANCELLED_ANTIGRAVITY_JOBS = {}
 MAC_VOICES_CACHE = None
 ACTIVE_CLIENTS = {}
 SAW_ANY_CLIENT = False
@@ -792,6 +794,413 @@ def get_shelf_index_json() -> str:
     return out_json
 
 
+def invalidate_article_caches():
+    with STATE_LOCK:
+        SHELF_INDEX_CACHE["signature"] = ""
+        SEARCH_CORPUS_CACHE["signature"] = ""
+
+
+def ensure_search_corpus_loaded() -> list:
+    sig = get_articles_dir_signature()
+    with STATE_LOCK:
+        if SEARCH_CORPUS_CACHE["signature"] == sig and SEARCH_CORPUS_CACHE["docs"] is not None:
+            return SEARCH_CORPUS_CACHE["docs"]
+
+    files = sorted(
+        (f for f in ARTICLES_DIR.glob("*.json") if f.is_file()),
+        key=lambda f: f.stat().st_mtime,
+        reverse=True,
+    )
+    docs = []
+    for f in files:
+        try:
+            txt = f.read_text(encoding="utf-8", errors="replace").strip()
+            if not txt.startswith("{"):
+                continue
+            obj = json.loads(txt)
+            if not isinstance(obj, dict):
+                continue
+            art_id = str(obj.get("id") or f.stem)
+            title_blob = f"{obj.get('title') or ''}\n{obj.get('subtitle') or ''}"
+            tags_str = " ".join(str(t) for t in (obj.get("tags") or []) if t)
+            meta_blob = "\n".join(
+                [
+                    str(obj.get("category") or ""),
+                    str(obj.get("section") or ""),
+                    str(obj.get("issueTitle") or ""),
+                    tags_str,
+                ]
+            )
+            summary_blob = str(obj.get("summary_zh") or "")
+            vocab_lines = []
+            for v in obj.get("vocabulary") or []:
+                if not isinstance(v, dict):
+                    continue
+                vw = str(v.get("word") or "").strip()
+                vm = str(v.get("meaning_zh") or "").strip()
+                vu = str(v.get("economist_usage") or "").strip()
+                if vw or vm or vu:
+                    line = f"{vw} — {vm}" if vm else vw
+                    if vu:
+                        line = f"{line} ({vu})"
+                    vocab_lines.append(line)
+            note_lines = []
+            ann_obj = obj.get("annotations")
+            if isinstance(ann_obj, dict):
+                for av in ann_obj.values():
+                    if isinstance(av, dict):
+                        nt = str(av.get("note") or "").strip()
+                        if nt:
+                            note_lines.append(nt)
+            sentences = []
+            s_idx = 0
+            for p in obj.get("paragraphs") or []:
+                if not isinstance(p, dict):
+                    continue
+                for st in p.get("sentences") or []:
+                    if not isinstance(st, dict):
+                        continue
+                    sentences.append(
+                        {
+                            "idx": s_idx,
+                            "en": str(st.get("en") or "").strip(),
+                            "zh": str(st.get("zh") or "").strip(),
+                        }
+                    )
+                    s_idx += 1
+            docs.append(
+                {
+                    "id": art_id,
+                    "titleBlob": title_blob,
+                    "metaBlob": meta_blob,
+                    "summaryBlob": summary_blob,
+                    "vocabLines": vocab_lines,
+                    "noteLines": note_lines,
+                    "sentences": sentences,
+                }
+            )
+        except Exception:
+            continue
+
+    with STATE_LOCK:
+        SEARCH_CORPUS_CACHE["signature"] = sig
+        SEARCH_CORPUS_CACHE["docs"] = docs
+    return docs
+
+
+def format_search_snippet(raw_text: str, max_len: int = 175) -> str:
+    clean = re.sub(r"\s+", " ", str(raw_text or "")).strip()
+    return clean if len(clean) <= max_len else (clean[:max_len] + "…")
+
+
+def search_articles_full_text(query: str, limit: int = 300) -> dict:
+    q_trim = str(query or "").strip()
+    if not q_trim:
+        return {"ok": True, "query": "", "matches": []}
+    q_lower = q_trim.lower()
+    docs = ensure_search_corpus_loaded()
+    capped = max(1, min(1000, int(limit or 300)))
+    matches = []
+
+    for doc in docs:
+        if q_lower in doc["titleBlob"].lower():
+            matches.append({"id": doc["id"], "matchZone": "标题匹配", "snippet": "", "sentIdx": -1})
+        elif q_lower in doc["metaBlob"].lower():
+            matches.append({"id": doc["id"], "matchZone": "分类/标签匹配", "snippet": "", "sentIdx": -1})
+        elif q_lower in doc["summaryBlob"].lower():
+            matches.append(
+                {
+                    "id": doc["id"],
+                    "matchZone": "导读匹配",
+                    "snippet": format_search_snippet(doc["summaryBlob"], 160),
+                    "sentIdx": -1,
+                }
+            )
+        else:
+            hit_vocab = next((vl for vl in doc["vocabLines"] if q_lower in vl.lower()), "")
+            if hit_vocab:
+                matches.append(
+                    {
+                        "id": doc["id"],
+                        "matchZone": "核心词汇匹配",
+                        "snippet": format_search_snippet(hit_vocab, 150),
+                        "sentIdx": -1,
+                    }
+                )
+            else:
+                hit_note = next((nl for nl in doc["noteLines"] if q_lower in nl.lower()), "")
+                if hit_note:
+                    matches.append(
+                        {
+                            "id": doc["id"],
+                            "matchZone": "个人批注匹配",
+                            "snippet": format_search_snippet(hit_note, 150),
+                            "sentIdx": -1,
+                        }
+                    )
+                else:
+                    for s in doc["sentences"]:
+                        if q_lower in s["en"].lower() or q_lower in s["zh"].lower():
+                            comb = f"[#{s['idx'] + 1}] {s['en']} — {s['zh']}" if s["zh"] else f"[#{s['idx'] + 1}] {s['en']}"
+                            matches.append(
+                                {
+                                    "id": doc["id"],
+                                    "matchZone": "正文原句匹配",
+                                    "snippet": format_search_snippet(comb, 180),
+                                    "sentIdx": s["idx"],
+                                }
+                            )
+                            break
+        if len(matches) >= capped:
+            break
+
+    return {"ok": True, "query": q_trim, "matches": matches}
+
+
+def get_library_backup_stats() -> dict:
+    art_files = [f for f in ARTICLES_DIR.glob("*.json") if f.is_file()]
+    pdf_files = [f for f in PDFS_DIR.glob("*.pdf") if f.is_file()]
+    pdf_bytes = sum(pf.stat().st_size for pf in pdf_files)
+    vocab_cnt = 0
+    if VOCAB_FILE.is_file():
+        try:
+            va = json.loads(VOCAB_FILE.read_text(encoding="utf-8"))
+            if isinstance(va, list):
+                vocab_cnt = len(va)
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "articleCount": len(art_files),
+        "vocabCount": vocab_cnt,
+        "pdfCount": len(pdf_files),
+        "pdfTotalMB": round(pdf_bytes / (1024 * 1024), 2),
+    }
+
+
+def export_library_backup_zip_bytes(include_pdfs: bool = False, client_settings=None) -> bytes:
+    art_files = [f for f in ARTICLES_DIR.glob("*.json") if f.is_file()]
+    pdf_files = [f for f in PDFS_DIR.glob("*.pdf") if f.is_file()] if include_pdfs else []
+    vocab_raw = VOCAB_FILE.read_text(encoding="utf-8") if VOCAB_FILE.is_file() else "[]"
+    vocab_cnt = 0
+    try:
+        va = json.loads(vocab_raw)
+        if isinstance(va, list):
+            vocab_cnt = len(va)
+    except Exception:
+        pass
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        manifest = {
+            "format": "ai-reading-companion-backup",
+            "version": 1,
+            "exportedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "platform": sys.platform,
+            "includePdfs": bool(include_pdfs),
+            "articleCount": len(art_files),
+            "vocabCount": vocab_cnt,
+            "pdfCount": len(pdf_files),
+        }
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
+        zf.writestr("vocab.json", vocab_raw)
+        cs_dict = client_settings if isinstance(client_settings, dict) else {}
+        zf.writestr("client_settings.json", json.dumps(cs_dict, ensure_ascii=False))
+        for af in art_files:
+            txt = af.read_text(encoding="utf-8", errors="replace")
+            if txt.strip().startswith("{"):
+                zf.writestr(f"articles/{af.name}", txt)
+        for pf in pdf_files:
+            zf.writestr(f"pdfs/{pf.name}", pf.read_bytes())
+    return buf.getvalue()
+
+
+def import_library_backup_zip_bytes(zip_bytes: bytes, mode: str = "merge") -> dict:
+    if not zip_bytes or len(zip_bytes) < 22 or not zip_bytes.startswith(b"PK"):
+        raise ValueError("Uploaded file is not a valid ZIP backup archive")
+    norm_mode = "overwrite" if str(mode or "").strip().lower() == "overwrite" else "merge"
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+    except Exception as exc:
+        raise ValueError(f"Corrupted ZIP archive: {exc}") from exc
+
+    saw_valid = False
+    articles_added = 0
+    articles_updated = 0
+    vocab_added = 0
+    vocab_updated = 0
+    pdfs_restored = 0
+    restored_client_settings = None
+
+    with zf:
+        for info in zf.infolist():
+            norm_p = info.filename.replace("\\", "/").lstrip("/")
+            if not norm_p or norm_p.endswith("/"):
+                continue
+            if ".." in norm_p.split("/"):
+                raise ValueError(f"Rejected unsafe path traversal entry in backup ZIP: {norm_p}")
+
+            if norm_p == "manifest.json":
+                m_obj = json.loads(zf.read(info).decode("utf-8", errors="replace"))
+                if isinstance(m_obj, dict):
+                    saw_valid = True
+                continue
+
+            if norm_p == "client_settings.json":
+                try:
+                    cs_obj = json.loads(zf.read(info).decode("utf-8", errors="replace"))
+                    if isinstance(cs_obj, dict):
+                        restored_client_settings = cs_obj
+                        saw_valid = True
+                except Exception:
+                    pass
+                continue
+
+            if norm_p == "vocab.json":
+                inc_arr = json.loads(zf.read(info).decode("utf-8", errors="replace"))
+                if isinstance(inc_arr, list):
+                    saw_valid = True
+                    if norm_mode == "overwrite":
+                        clean_list = [it for it in inc_arr if isinstance(it, dict) and str(it.get("word") or "").strip()]
+                        VOCAB_FILE.write_text(json.dumps(clean_list, ensure_ascii=False), encoding="utf-8")
+                        vocab_updated = len(clean_list)
+                    else:
+                        local_arr = []
+                        if VOCAB_FILE.is_file():
+                            try:
+                                local_arr = json.loads(VOCAB_FILE.read_text(encoding="utf-8"))
+                            except Exception:
+                                local_arr = []
+                        merged_v = []
+                        idx_map = {}
+                        for lv in local_arr if isinstance(local_arr, list) else []:
+                            if not isinstance(lv, dict):
+                                continue
+                            wk = str(lv.get("word") or "").strip().lower()
+                            if wk:
+                                idx_map[wk] = len(merged_v)
+                                merged_v.append(lv)
+                        for iv in inc_arr:
+                            if not isinstance(iv, dict):
+                                continue
+                            wk = str(iv.get("word") or "").strip().lower()
+                            if not wk:
+                                continue
+                            if wk not in idx_map:
+                                idx_map[wk] = len(merged_v)
+                                merged_v.append(iv)
+                                vocab_added += 1
+                            else:
+                                ex = merged_v[idx_map[wk]]
+                                changed = False
+                                if int(iv.get("srsLevel") or 0) > int(ex.get("srsLevel") or 0):
+                                    ex["srsLevel"] = int(iv.get("srsLevel") or 0)
+                                    if "nextReviewAt" in iv:
+                                        ex["nextReviewAt"] = iv["nextReviewAt"]
+                                    changed = True
+                                if int(iv.get("reviewCount") or 0) > int(ex.get("reviewCount") or 0):
+                                    ex["reviewCount"] = int(iv.get("reviewCount") or 0)
+                                    changed = True
+                                if bool(iv.get("known")) and not bool(ex.get("known")):
+                                    ex["known"] = True
+                                    changed = True
+                                for fk in ("lemma", "phonetic", "source_sentence", "article_title"):
+                                    if not str(ex.get(fk) or "").strip() and str(iv.get(fk) or "").strip():
+                                        ex[fk] = iv[fk]
+                                        changed = True
+                                if changed:
+                                    vocab_updated += 1
+                        VOCAB_FILE.write_text(json.dumps(merged_v, ensure_ascii=False), encoding="utf-8")
+                continue
+
+            m_art = re.match(r"^articles/([^/]+)\.json$", norm_p)
+            if m_art:
+                stem_id = safe_id(m_art.group(1))
+                art_txt = zf.read(info).decode("utf-8", errors="replace").strip()
+                if not art_txt.startswith("{"):
+                    continue
+                inc_art = json.loads(art_txt)
+                if not isinstance(inc_art, dict):
+                    continue
+                saw_valid = True
+                safe_art_id = safe_id(str(inc_art.get("id") or stem_id))
+                if not safe_art_id:
+                    continue
+                inc_art["id"] = safe_art_id
+                dest_fp = ARTICLES_DIR / f"{safe_art_id}.json"
+                if not dest_fp.is_file():
+                    dest_fp.write_text(json.dumps(inc_art, ensure_ascii=False), encoding="utf-8")
+                    articles_added += 1
+                elif norm_mode == "overwrite":
+                    dest_fp.write_text(json.dumps(inc_art, ensure_ascii=False), encoding="utf-8")
+                    articles_updated += 1
+                else:
+                    loc_art = json.loads(dest_fp.read_text(encoding="utf-8"))
+                    if isinstance(loc_art, dict):
+                        art_changed = False
+                        if bool(inc_art.get("starred")) and not bool(loc_art.get("starred")):
+                            loc_art["starred"] = True
+                            art_changed = True
+                        if str(inc_art.get("studyStatus") or "") == "done" and str(loc_art.get("studyStatus") or "") != "done":
+                            loc_art["studyStatus"] = "done"
+                            art_changed = True
+                        if int(inc_art.get("progressPct") or 0) > int(loc_art.get("progressPct") or 0):
+                            loc_art["progressPct"] = int(inc_art.get("progressPct") or 0)
+                            art_changed = True
+                        if int(inc_art.get("lastSentenceIdx") or 0) > int(loc_art.get("lastSentenceIdx") or 0):
+                            loc_art["lastSentenceIdx"] = int(inc_art.get("lastSentenceIdx") or 0)
+                            art_changed = True
+                        cur_tags = [str(t) for t in (loc_art.get("tags") or []) if t]
+                        for itg in inc_art.get("tags") or []:
+                            ct = str(itg or "").strip()
+                            if ct and not any(x.lower() == ct.lower() for x in cur_tags):
+                                cur_tags.append(ct)
+                                art_changed = True
+                        loc_art["tags"] = cur_tags
+                        loc_ann = loc_art.get("annotations") if isinstance(loc_art.get("annotations"), dict) else {}
+                        inc_ann = inc_art.get("annotations") if isinstance(inc_art.get("annotations"), dict) else {}
+                        for ak, av in inc_ann.items():
+                            if ak not in loc_ann:
+                                loc_ann[ak] = av
+                                art_changed = True
+                        loc_art["annotations"] = loc_ann
+                        if len(inc_art.get("chatHistory") or []) > len(loc_art.get("chatHistory") or []):
+                            loc_art["chatHistory"] = inc_art["chatHistory"]
+                            art_changed = True
+                        if art_changed:
+                            dest_fp.write_text(json.dumps(loc_art, ensure_ascii=False), encoding="utf-8")
+                            articles_updated += 1
+                continue
+
+            m_pdf = re.match(r"^pdfs/([^/]+\.pdf)$", norm_p, re.I)
+            if m_pdf:
+                clean_pdf = re.sub(r'[\\/:*?"<>|]', "_", os.path.basename(m_pdf.group(1))).strip()
+                if not clean_pdf:
+                    continue
+                pdf_b = zf.read(info)
+                if len(pdf_b) >= 32 and pdf_b.startswith(b"%PDF-"):
+                    saw_valid = True
+                    dest_pdf = PDFS_DIR / clean_pdf
+                    if norm_mode == "overwrite" or not dest_pdf.is_file():
+                        dest_pdf.write_bytes(pdf_b)
+                        pdfs_restored += 1
+                continue
+
+    if not saw_valid:
+        raise ValueError("ZIP archive does not contain any recognizable AI Reading Companion backup data")
+    invalidate_article_caches()
+    return {
+        "ok": True,
+        "mode": norm_mode,
+        "articlesAdded": articles_added,
+        "articlesUpdated": articles_updated,
+        "vocabAdded": vocab_added,
+        "vocabUpdated": vocab_updated,
+        "pdfsRestored": pdfs_restored,
+        "clientSettings": restored_client_settings,
+    }
+
+
 def invoke_antigravity_service(method_name: str, payload: dict) -> dict:
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
     token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
@@ -1509,12 +1918,16 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
         status: int = 200,
         cache_control: str = "no-cache",
         etag: str = "",
+        extra_headers: dict = None,
     ):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", cache_control)
         if etag:
             self.send_header("ETag", etag)
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                self.send_header(hk, hv)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if data:
@@ -1629,6 +2042,51 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                 self._send_json("[" + ",".join(items) + "]")
                 return
 
+            if path == "/api/articles/search" and method == "GET":
+                q_param = (query.get("q") or [""])[0]
+                lim_raw = (query.get("limit") or ["300"])[0]
+                lim_val = int(lim_raw) if str(lim_raw).isdigit() else 300
+                self._send_json(search_articles_full_text(q_param, lim_val))
+                return
+
+            if path == "/api/backup/stats" and method == "GET":
+                self._send_json(get_library_backup_stats())
+                return
+
+            if path == "/api/backup/export" and method in ("GET", "POST"):
+                inc_pdfs = (query.get("includePdfs") or ["0"])[0] == "1"
+                client_settings = None
+                if method == "POST":
+                    b_raw = self._read_body()
+                    if b_raw:
+                        try:
+                            b_obj = json.loads(b_raw.decode("utf-8", errors="replace"))
+                            if isinstance(b_obj, dict):
+                                if "includePdfs" in b_obj:
+                                    inc_pdfs = bool(b_obj["includePdfs"])
+                                if "clientSettings" in b_obj:
+                                    client_settings = b_obj["clientSettings"]
+                        except Exception:
+                            pass
+                zip_bytes = export_library_backup_zip_bytes(inc_pdfs, client_settings)
+                stamp = time.strftime("%Y%m%d")
+                self._send_bytes(
+                    zip_bytes,
+                    "application/zip",
+                    200,
+                    extra_headers={"Content-Disposition": f'attachment; filename="AI_Reader_Backup_{stamp}.zip"'},
+                )
+                return
+
+            if path == "/api/backup/import" and method == "POST":
+                imp_mode = (query.get("mode") or ["merge"])[0]
+                zip_payload = self._read_body()
+                try:
+                    self._send_json(import_library_backup_zip_bytes(zip_payload, imp_mode))
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+
             if path == "/api/articles/batch" and method == "POST":
                 body_txt = self._read_body().decode("utf-8", errors="replace").strip()
                 if not body_txt.startswith("{"):
@@ -1653,8 +2111,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                             deleted += 1
                         for wav in AUDIO_DIR.glob(f"{sid}_*.wav"):
                             wav.unlink(missing_ok=True)
-                    with STATE_LOCK:
-                        SHELF_INDEX_CACHE["signature"] = ""
+                    invalidate_article_caches()
                     self._send_json({"ok": True, "deleted": deleted})
                     return
 
@@ -1707,8 +2164,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                             updated += 1
                         except Exception:
                             pass
-                    with STATE_LOCK:
-                        SHELF_INDEX_CACHE["signature"] = ""
+                    invalidate_article_caches()
                     self._send_json({"ok": True, "updated": updated})
                     return
 
@@ -1731,8 +2187,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "Invalid JSON object"}, 400)
                         return
                     fp.write_text(body_txt, encoding="utf-8")
-                    with STATE_LOCK:
-                        SHELF_INDEX_CACHE["signature"] = ""
+                    invalidate_article_caches()
                     self._send_json({"ok": True})
                     return
                 if method == "DELETE":
@@ -1740,8 +2195,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                         fp.unlink(missing_ok=True)
                     for wav in AUDIO_DIR.glob(f"{art_id}_*.wav"):
                         wav.unlink(missing_ok=True)
-                    with STATE_LOCK:
-                        SHELF_INDEX_CACHE["signature"] = ""
+                    invalidate_article_caches()
                     self._send_json({"ok": True})
                     return
 
@@ -1958,18 +2412,63 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "jobId": job_uid})
                 return
 
+            m_cancel = re.match(r"^/api/antigravity/cancel/([^/]+)$", path)
+            if m_cancel and method == "POST":
+                cancel_id = urllib.parse.unquote(m_cancel.group(1))
+                with STATE_LOCK:
+                    c_job = ANTIGRAVITY_JOBS.pop(cancel_id, None)
+                    if c_job is not None:
+                        if len(CANCELLED_ANTIGRAVITY_JOBS) > 200:
+                            CANCELLED_ANTIGRAVITY_JOBS.clear()
+                        CANCELLED_ANTIGRAVITY_JOBS[cancel_id] = time.monotonic()
+                if c_job is None:
+                    self._send_json({"ok": True, "cancelled": False, "reason": "not_found_or_completed"})
+                    return
+                if c_job.get("backend") == "agy_cli_pool":
+                    w = c_job.get("worker")
+                    rec_m = c_job.get("cliModel")
+                    rec_a = c_job.get("agyPath")
+                    if w:
+                        w.dispose()
+                    if rec_a and rec_m:
+                        threading.Thread(
+                            target=ensure_standby_agy_workers,
+                            args=(rec_a, rec_m, 1),
+                            daemon=True,
+                        ).start()
+                elif os.environ.get("ANTIGRAVITY_LS_ADDRESS"):
+                    try:
+                        invoke_antigravity_service(
+                            "UpdateConversation",
+                            {"conversationId": cancel_id, "annotations": {"archived": True}},
+                        )
+                    except Exception:
+                        pass
+                if c_job.get("tempDir") and Path(c_job["tempDir"]).exists():
+                    shutil.rmtree(c_job["tempDir"], ignore_errors=True)
+                self._send_json({"ok": True, "cancelled": True, "jobId": cancel_id})
+                return
+
             m = re.match(r"^/api/antigravity/poll/([^/]+)$", path)
             if m and method == "GET":
                 job_id = urllib.parse.unquote(m.group(1))
                 with STATE_LOCK:
-                    job = ANTIGRAVITY_JOBS.get(job_id) or {
-                        "backend": "conversation_service",
-                        "taskType": "ask",
-                        "tempDir": None,
-                        "startedAt": time.monotonic(),
-                        "sawRunning": False,
-                        "questionText": "",
-                    }
+                    was_cancelled = job_id in CANCELLED_ANTIGRAVITY_JOBS
+                    raw_job = ANTIGRAVITY_JOBS.get(job_id)
+                if was_cancelled:
+                    self._send_json({"done": True, "ok": False, "cancelled": True, "error": "Job cancelled by user"})
+                    return
+                if raw_job is None and not os.environ.get("ANTIGRAVITY_LS_ADDRESS"):
+                    self._send_json({"done": True, "ok": False, "error": "Unknown or expired jobId"}, 404)
+                    return
+                job = raw_job or {
+                    "backend": "conversation_service",
+                    "taskType": "ask",
+                    "tempDir": None,
+                    "startedAt": time.monotonic(),
+                    "sawRunning": False,
+                    "questionText": "",
+                }
 
                 reply = ""
                 cli_error = ""

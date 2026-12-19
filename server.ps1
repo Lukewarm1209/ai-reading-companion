@@ -63,6 +63,7 @@ $PidFile = Join-Path $DataDir "server.pid"
 $AuthCacheFile = Join-Path $DataDir "agy_auth_cache.json"
 $ShelfIndexFile = Join-Path $DataDir "shelf_index.json"
 $AntigravityJobs = @{}
+$CancelledAntigravityJobs = @{}
 $AgyWorkerPool = New-Object System.Collections.ArrayList
 $AgyStatusCache = @{
     checkedAt = [DateTime]::MinValue
@@ -78,6 +79,10 @@ $AsyncAuthJob = @{
 $ShelfIndexCache = @{
     signature = ""
     json = ""
+}
+$SearchCorpusCache = @{
+    signature = ""
+    docs = @()
 }
 
 function Initialize-SystemProxyEnv {
@@ -774,6 +779,495 @@ function Get-ShelfIndexJson {
     return $itemsJson
 }
 
+function Invalidate-ArticleCaches {
+    $ShelfIndexCache.signature = ""
+    $SearchCorpusCache.signature = ""
+}
+
+function Ensure-SearchCorpusLoaded {
+    $sig = Get-ArticlesDirSignature
+    if ($SearchCorpusCache.signature -eq $sig -and $null -ne $SearchCorpusCache.docs) {
+        return $SearchCorpusCache.docs
+    }
+    $files = Get-ChildItem -Path $ArticlesDir -Filter "*.json" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+    $docList = New-Object System.Collections.ArrayList
+    foreach ($f in $files) {
+        try {
+            $txt = [System.IO.File]::ReadAllText($f.FullName, $Utf8NoBom).Trim()
+            if (-not $txt.StartsWith("{")) { continue }
+            $obj = $JsonSerializer.DeserializeObject($txt)
+            if (-not ($obj -is [System.Collections.IDictionary])) { continue }
+            $artId = [string](Get-DictValue $obj "id" ([System.IO.Path]::GetFileNameWithoutExtension($f.Name)))
+            $titleBlob = ([string](Get-DictValue $obj "title" "")) + "`n" + ([string](Get-DictValue $obj "subtitle" ""))
+            $tagsArr = @((Get-DictValue $obj "tags" @()) | ForEach-Object { [string]$_ })
+            $metaBlob = (@(
+                [string](Get-DictValue $obj "category" ""),
+                [string](Get-DictValue $obj "section" ""),
+                [string](Get-DictValue $obj "issueTitle" ""),
+                ($tagsArr -join " ")
+            ) -join "`n")
+            $summaryBlob = [string](Get-DictValue $obj "summary_zh" "")
+
+            $vocabLines = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($v in (Get-DictValue $obj "vocabulary" @())) {
+                if (-not ($v -is [System.Collections.IDictionary])) { continue }
+                $vw = ([string](Get-DictValue $v "word" "")).Trim()
+                $vm = ([string](Get-DictValue $v "meaning_zh" "")).Trim()
+                $vu = ([string](Get-DictValue $v "economist_usage" "")).Trim()
+                if ($vw -or $vm -or $vu) {
+                    $line = if ($vm) { "$vw — $vm" } else { $vw }
+                    if ($vu) { $line = "$line ($vu)" }
+                    $vocabLines.Add($line)
+                }
+            }
+
+            $annNotes = New-Object 'System.Collections.Generic.List[string]'
+            $annObj = Get-DictValue $obj "annotations" $null
+            if ($annObj -is [System.Collections.IDictionary]) {
+                foreach ($ak in $annObj.Keys) {
+                    $av = $annObj[$ak]
+                    if ($av -is [System.Collections.IDictionary]) {
+                        $nt = ([string](Get-DictValue $av "note" "")).Trim()
+                        if ($nt) { $annNotes.Add($nt) }
+                    }
+                }
+            }
+
+            $sentList = New-Object System.Collections.ArrayList
+            $sCounter = 0
+            foreach ($p in (Get-DictValue $obj "paragraphs" @())) {
+                if (-not ($p -is [System.Collections.IDictionary])) { continue }
+                foreach ($st in (Get-DictValue $p "sentences" @())) {
+                    if (-not ($st -is [System.Collections.IDictionary])) { continue }
+                    $enTxt = ([string](Get-DictValue $st "en" "")).Trim()
+                    $zhTxt = ([string](Get-DictValue $st "zh" "")).Trim()
+                    [void]$sentList.Add(@{
+                        idx = [int]$sCounter
+                        en = $enTxt
+                        zh = $zhTxt
+                    })
+                    $sCounter++
+                }
+            }
+
+            [void]$docList.Add(@{
+                id = $artId
+                titleBlob = $titleBlob
+                metaBlob = $metaBlob
+                summaryBlob = $summaryBlob
+                vocabLines = [string[]]$vocabLines.ToArray()
+                noteLines = [string[]]$annNotes.ToArray()
+                sentences = [object[]]$sentList.ToArray()
+            })
+        } catch {}
+    }
+    $arr = [object[]]$docList.ToArray()
+    $SearchCorpusCache.signature = $sig
+    $SearchCorpusCache.docs = $arr
+    return $arr
+}
+
+function Format-SearchSnippet([string]$RawText, [int]$MaxLen = 175) {
+    $clean = ($RawText -replace '\s+', ' ').Trim()
+    if ($clean.Length -le $MaxLen) { return $clean }
+    return ($clean.Substring(0, $MaxLen) + "…")
+}
+
+function Search-ArticlesFullText([string]$Query, [int]$Limit = 300) {
+    $qTrim = if ($Query) { $Query.Trim() } else { "" }
+    if (-not $qTrim) {
+        return @{ ok = $true; query = ""; matches = @() }
+    }
+    $docs = Ensure-SearchCorpusLoaded
+    $cmp = [System.StringComparison]::OrdinalIgnoreCase
+    $capped = [Math]::Max(1, [Math]::Min(1000, $Limit))
+    $matches = New-Object System.Collections.ArrayList
+
+    foreach ($doc in $docs) {
+        if ($doc.titleBlob.IndexOf($qTrim, $cmp) -ge 0) {
+            [void]$matches.Add(@{ id = $doc.id; matchZone = "标题匹配"; snippet = ""; sentIdx = -1 })
+        } elseif ($doc.metaBlob.IndexOf($qTrim, $cmp) -ge 0) {
+            [void]$matches.Add(@{ id = $doc.id; matchZone = "分类/标签匹配"; snippet = ""; sentIdx = -1 })
+        } elseif ($doc.summaryBlob.IndexOf($qTrim, $cmp) -ge 0) {
+            [void]$matches.Add(@{ id = $doc.id; matchZone = "导读匹配"; snippet = (Format-SearchSnippet $doc.summaryBlob 160); sentIdx = -1 })
+        } else {
+            $hitVocab = ""
+            foreach ($vl in $doc.vocabLines) {
+                if ($vl.IndexOf($qTrim, $cmp) -ge 0) { $hitVocab = $vl; break }
+            }
+            if ($hitVocab) {
+                [void]$matches.Add(@{ id = $doc.id; matchZone = "核心词汇匹配"; snippet = (Format-SearchSnippet $hitVocab 150); sentIdx = -1 })
+            } else {
+                $hitNote = ""
+                foreach ($nl in $doc.noteLines) {
+                    if ($nl.IndexOf($qTrim, $cmp) -ge 0) { $hitNote = $nl; break }
+                }
+                if ($hitNote) {
+                    [void]$matches.Add(@{ id = $doc.id; matchZone = "个人批注匹配"; snippet = (Format-SearchSnippet $hitNote 150); sentIdx = -1 })
+                } else {
+                    foreach ($s in $doc.sentences) {
+                        if ($s.en.IndexOf($qTrim, $cmp) -ge 0 -or $s.zh.IndexOf($qTrim, $cmp) -ge 0) {
+                            $comb = if ($s.zh) { "[#$($s.idx + 1)] $($s.en) — $($s.zh)" } else { "[#$($s.idx + 1)] $($s.en)" }
+                            [void]$matches.Add(@{
+                                id = $doc.id
+                                matchZone = "正文原句匹配"
+                                snippet = (Format-SearchSnippet $comb 180)
+                                sentIdx = [int]$s.idx
+                            })
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if ($matches.Count -ge $capped) { break }
+    }
+
+    return @{
+        ok = $true
+        query = $qTrim
+        matches = [object[]]$matches.ToArray()
+    }
+}
+
+function Get-LibraryBackupStats {
+    $artFiles = @(Get-ChildItem -Path $ArticlesDir -Filter "*.json" -File -ErrorAction SilentlyContinue)
+    $pdfFiles = @(Get-ChildItem -Path $PdfsDir -Filter "*.pdf" -File -ErrorAction SilentlyContinue)
+    $pdfBytesTotal = [int64]0
+    foreach ($pf in $pdfFiles) { $pdfBytesTotal += $pf.Length }
+    $vocabCount = 0
+    if (Test-Path $VocabFile -PathType Leaf) {
+        try {
+            $vArr = $JsonSerializer.DeserializeObject([System.IO.File]::ReadAllText($VocabFile, $Utf8NoBom))
+            if ($vArr -is [System.Collections.IEnumerable]) { $vocabCount = @($vArr).Count }
+        } catch {}
+    }
+    return @{
+        ok = $true
+        articleCount = [int]$artFiles.Count
+        vocabCount = [int]$vocabCount
+        pdfCount = [int]$pdfFiles.Count
+        pdfTotalMB = [Math]::Round(($pdfBytesTotal / 1MB), 2)
+    }
+}
+
+function Write-ZipTextEntry($ZipArchive, [string]$EntryPath, [string]$ContentText) {
+    $entry = $ZipArchive.CreateEntry($EntryPath, [System.IO.Compression.CompressionLevel]::Optimal)
+    $stream = $entry.Open()
+    try {
+        $bytes = $Utf8NoBom.GetBytes($ContentText)
+        $stream.Write($bytes, 0, $bytes.Length)
+    } finally {
+        $stream.Close()
+    }
+}
+
+function Write-ZipBytesEntry($ZipArchive, [string]$EntryPath, [byte[]]$RawBytes) {
+    $entry = $ZipArchive.CreateEntry($EntryPath, [System.IO.Compression.CompressionLevel]::Optimal)
+    $stream = $entry.Open()
+    try {
+        if ($RawBytes -and $RawBytes.Length -gt 0) {
+            $stream.Write($RawBytes, 0, $RawBytes.Length)
+        }
+    } finally {
+        $stream.Close()
+    }
+}
+
+function Export-LibraryBackupZipBytes([bool]$IncludePdfs = $false, $ClientSettings = $null) {
+    Ensure-CompressionAssembly
+    $artFiles = @(Get-ChildItem -Path $ArticlesDir -Filter "*.json" -File -ErrorAction SilentlyContinue)
+    $pdfFiles = if ($IncludePdfs) { @(Get-ChildItem -Path $PdfsDir -Filter "*.pdf" -File -ErrorAction SilentlyContinue) } else { @() }
+    $vocabRaw = if (Test-Path $VocabFile -PathType Leaf) { [System.IO.File]::ReadAllText($VocabFile, $Utf8NoBom) } else { "[]" }
+    $vocabCnt = 0
+    try {
+        $va = $JsonSerializer.DeserializeObject($vocabRaw)
+        if ($va -is [System.Collections.IEnumerable]) { $vocabCnt = @($va).Count }
+    } catch {}
+
+    $ms = New-Object System.IO.MemoryStream
+    $zip = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+    try {
+        $manifest = @{
+            format = "ai-reading-companion-backup"
+            version = 1
+            exportedAt = [DateTime]::UtcNow.ToString("o")
+            platform = "windows"
+            includePdfs = $IncludePdfs
+            articleCount = [int]$artFiles.Count
+            vocabCount = [int]$vocabCnt
+            pdfCount = [int]$pdfFiles.Count
+        }
+        Write-ZipTextEntry $zip "manifest.json" ($JsonSerializer.Serialize($manifest))
+        Write-ZipTextEntry $zip "vocab.json" $vocabRaw
+        $settingsToWrite = if ($ClientSettings -is [System.Collections.IDictionary]) { $ClientSettings } else { @{} }
+        Write-ZipTextEntry $zip "client_settings.json" ($JsonSerializer.Serialize($settingsToWrite))
+
+        foreach ($af in $artFiles) {
+            $txt = [System.IO.File]::ReadAllText($af.FullName, $Utf8NoBom)
+            if ($txt.Trim().StartsWith("{")) {
+                Write-ZipTextEntry $zip ("articles/" + $af.Name) $txt
+            }
+        }
+        foreach ($pf in $pdfFiles) {
+            Write-ZipBytesEntry $zip ("pdfs/" + $pf.Name) ([System.IO.File]::ReadAllBytes($pf.FullName))
+        }
+    } finally {
+        $zip.Dispose()
+    }
+    $outBytes = $ms.ToArray()
+    $ms.Dispose()
+    return $outBytes
+}
+
+function Import-LibraryBackupZipBytes([byte[]]$ZipBytes, [string]$Mode = "merge") {
+    if (-not $ZipBytes -or $ZipBytes.Length -lt 22) {
+        throw "Empty or truncated ZIP backup payload"
+    }
+    if ($ZipBytes[0] -ne 0x50 -or $ZipBytes[1] -ne 0x4B) {
+        throw "Uploaded file is not a valid ZIP backup archive"
+    }
+    Ensure-CompressionAssembly
+    $normMode = if ($Mode -and $Mode.Trim().ToLowerInvariant() -eq "overwrite") { "overwrite" } else { "merge" }
+    $ms = New-Object System.IO.MemoryStream(,$ZipBytes)
+    $zip = $null
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Read)
+    } catch {
+        $ms.Dispose()
+        throw "Corrupted ZIP archive: $($_.Exception.Message)"
+    }
+
+    $sawValidPayload = $false
+    $articlesAdded = 0
+    $articlesUpdated = 0
+    $vocabAdded = 0
+    $vocabUpdated = 0
+    $pdfsRestored = 0
+    $restoredClientSettings = $null
+
+    try {
+        foreach ($ent in $zip.Entries) {
+            $normPath = ($ent.FullName -replace '\\', '/').TrimStart('/')
+            if (-not $normPath -or $normPath.EndsWith("/")) { continue }
+            if ($normPath.Split('/') -contains "..") {
+                throw "Rejected unsafe path traversal entry in backup ZIP: $normPath"
+            }
+
+            if ($normPath -eq "manifest.json") {
+                $sr = New-Object System.IO.StreamReader($ent.Open(), $Utf8NoBom)
+                $mTxt = $sr.ReadToEnd()
+                $sr.Close()
+                $mObj = $JsonSerializer.DeserializeObject($mTxt)
+                if ($mObj -is [System.Collections.IDictionary]) {
+                    $sawValidPayload = $true
+                }
+                continue
+            }
+
+            if ($normPath -eq "client_settings.json") {
+                $sr = New-Object System.IO.StreamReader($ent.Open(), $Utf8NoBom)
+                $csTxt = $sr.ReadToEnd()
+                $sr.Close()
+                try {
+                    $csObj = $JsonSerializer.DeserializeObject($csTxt)
+                    if ($csObj -is [System.Collections.IDictionary]) {
+                        $restoredClientSettings = $csObj
+                        $sawValidPayload = $true
+                    }
+                } catch {}
+                continue
+            }
+
+            if ($normPath -eq "vocab.json") {
+                $sr = New-Object System.IO.StreamReader($ent.Open(), $Utf8NoBom)
+                $incVocTxt = $sr.ReadToEnd()
+                $sr.Close()
+                $incArr = $JsonSerializer.DeserializeObject($incVocTxt)
+                if ($incArr -is [System.Collections.IEnumerable] -and -not ($incArr -is [string])) {
+                    $sawValidPayload = $true
+                    if ($normMode -eq "overwrite") {
+                        $cleanList = New-Object System.Collections.ArrayList
+                        foreach ($it in $incArr) {
+                            if ($it -is [System.Collections.IDictionary] -and [string](Get-DictValue $it "word" "")) {
+                                [void]$cleanList.Add($it)
+                            }
+                        }
+                        [System.IO.File]::WriteAllText($VocabFile, ($JsonSerializer.Serialize($cleanList.ToArray())), $Utf8NoBom)
+                        $vocabUpdated = $cleanList.Count
+                    } else {
+                        $localTxt = if (Test-Path $VocabFile -PathType Leaf) { [System.IO.File]::ReadAllText($VocabFile, $Utf8NoBom) } else { "[]" }
+                        $localArr = try { $JsonSerializer.DeserializeObject($localTxt) } catch { @() }
+                        $mergedVocab = New-Object System.Collections.ArrayList
+                        $wordIndexMap = @{}
+                        foreach ($lv in @($localArr)) {
+                            if (-not ($lv -is [System.Collections.IDictionary])) { continue }
+                            $wKey = ([string](Get-DictValue $lv "word" "")).Trim().ToLowerInvariant()
+                            if (-not $wKey) { continue }
+                            $wordIndexMap[$wKey] = $mergedVocab.Count
+                            [void]$mergedVocab.Add($lv)
+                        }
+                        foreach ($iv in @($incArr)) {
+                            if (-not ($iv -is [System.Collections.IDictionary])) { continue }
+                            $wKey = ([string](Get-DictValue $iv "word" "")).Trim().ToLowerInvariant()
+                            if (-not $wKey) { continue }
+                            if (-not $wordIndexMap.ContainsKey($wKey)) {
+                                $wordIndexMap[$wKey] = $mergedVocab.Count
+                                [void]$mergedVocab.Add($iv)
+                                $vocabAdded++
+                            } else {
+                                $existing = $mergedVocab[$wordIndexMap[$wKey]]
+                                $locLvl = [int](Get-DictValue $existing "srsLevel" 0)
+                                $incLvl = [int](Get-DictValue $iv "srsLevel" 0)
+                                $changed = $false
+                                if ($incLvl -gt $locLvl) {
+                                    $existing["srsLevel"] = $incLvl
+                                    if ($iv.ContainsKey("nextReviewAt")) { $existing["nextReviewAt"] = $iv["nextReviewAt"] }
+                                    $changed = $true
+                                }
+                                $locRev = [int](Get-DictValue $existing "reviewCount" 0)
+                                $incRev = [int](Get-DictValue $iv "reviewCount" 0)
+                                if ($incRev -gt $locRev) { $existing["reviewCount"] = $incRev; $changed = $true }
+                                if ([bool](Get-DictValue $iv "known" $false) -and -not [bool](Get-DictValue $existing "known" $false)) {
+                                    $existing["known"] = $true
+                                    $changed = $true
+                                }
+                                foreach ($fillKey in @("lemma", "phonetic", "source_sentence", "article_title")) {
+                                    if (-not [string](Get-DictValue $existing $fillKey "") -and [string](Get-DictValue $iv $fillKey "")) {
+                                        $existing[$fillKey] = $iv[$fillKey]
+                                        $changed = $true
+                                    }
+                                }
+                                if ($changed) { $vocabUpdated++ }
+                            }
+                        }
+                        [System.IO.File]::WriteAllText($VocabFile, ($JsonSerializer.Serialize($mergedVocab.ToArray())), $Utf8NoBom)
+                    }
+                }
+                continue
+            }
+
+            if ($normPath -match '^articles/([^/]+)\.json$') {
+                $stemId = Get-SafeId $Matches[1]
+                $sr = New-Object System.IO.StreamReader($ent.Open(), $Utf8NoBom)
+                $artTxt = $sr.ReadToEnd().Trim()
+                $sr.Close()
+                if (-not $artTxt.StartsWith("{")) { continue }
+                $incArt = $JsonSerializer.DeserializeObject($artTxt)
+                if (-not ($incArt -is [System.Collections.IDictionary])) { continue }
+                $sawValidPayload = $true
+                $safeArtId = Get-SafeId ([string](Get-DictValue $incArt "id" $stemId))
+                if (-not $safeArtId) { continue }
+                $incArt["id"] = $safeArtId
+                $destPath = Join-Path $ArticlesDir "$safeArtId.json"
+
+                if (-not (Test-Path $destPath -PathType Leaf)) {
+                    [System.IO.File]::WriteAllText($destPath, ($JsonSerializer.Serialize($incArt)), $Utf8NoBom)
+                    $articlesAdded++
+                } elseif ($normMode -eq "overwrite") {
+                    [System.IO.File]::WriteAllText($destPath, ($JsonSerializer.Serialize($incArt)), $Utf8NoBom)
+                    $articlesUpdated++
+                } else {
+                    $locArt = $JsonSerializer.DeserializeObject([System.IO.File]::ReadAllText($destPath, $Utf8NoBom))
+                    if ($locArt -is [System.Collections.IDictionary]) {
+                        $artChanged = $false
+                        if ([bool](Get-DictValue $incArt "starred" $false) -and -not [bool](Get-DictValue $locArt "starred" $false)) {
+                            $locArt["starred"] = $true
+                            $artChanged = $true
+                        }
+                        if ([string](Get-DictValue $incArt "studyStatus" "") -eq "done" -and [string](Get-DictValue $locArt "studyStatus" "") -ne "done") {
+                            $locArt["studyStatus"] = "done"
+                            $artChanged = $true
+                        }
+                        $locPct = [int](Get-DictValue $locArt "progressPct" 0)
+                        $incPct = [int](Get-DictValue $incArt "progressPct" 0)
+                        if ($incPct -gt $locPct) { $locArt["progressPct"] = $incPct; $artChanged = $true }
+                        $locIdx = [int](Get-DictValue $locArt "lastSentenceIdx" 0)
+                        $incIdx = [int](Get-DictValue $incArt "lastSentenceIdx" 0)
+                        if ($incIdx -gt $locIdx) { $locArt["lastSentenceIdx"] = $incIdx; $artChanged = $true }
+
+                        # Union tags case-insensitively
+                        $tagList = New-Object 'System.Collections.Generic.List[string]'
+                        foreach ($tg in @(Get-DictValue $locArt "tags" @())) { if ($tg) { $tagList.Add([string]$tg) } }
+                        foreach ($itg in @(Get-DictValue $incArt "tags" @())) {
+                            $cleanT = ([string]$itg).Trim()
+                            if ($cleanT -and -not ($tagList | Where-Object { $_.Equals($cleanT, [System.StringComparison]::OrdinalIgnoreCase) })) {
+                                $tagList.Add($cleanT)
+                                $artChanged = $true
+                            }
+                        }
+                        $locArt["tags"] = [string[]]$tagList.ToArray()
+
+                        # Merge sentence annotations non-destructively
+                        $locAnn = Get-DictValue $locArt "annotations" $null
+                        if (-not ($locAnn -is [System.Collections.IDictionary])) { $locAnn = @{} }
+                        $incAnn = Get-DictValue $incArt "annotations" $null
+                        if ($incAnn -is [System.Collections.IDictionary]) {
+                            foreach ($ak in $incAnn.Keys) {
+                                if (-not $locAnn.ContainsKey($ak)) {
+                                    $locAnn[$ak] = $incAnn[$ak]
+                                    $artChanged = $true
+                                }
+                            }
+                        }
+                        $locArt["annotations"] = $locAnn
+
+                        $locHist = @(Get-DictValue $locArt "chatHistory" @())
+                        $incHist = @(Get-DictValue $incArt "chatHistory" @())
+                        if ($incHist.Count -gt $locHist.Count) {
+                            $locArt["chatHistory"] = $incHist
+                            $artChanged = $true
+                        }
+                        if ($artChanged) {
+                            [System.IO.File]::WriteAllText($destPath, ($JsonSerializer.Serialize($locArt)), $Utf8NoBom)
+                            $articlesUpdated++
+                        }
+                    }
+                }
+                continue
+            }
+
+            if ($normPath -match '^pdfs/([^/]+\.pdf)$') {
+                $cleanPdfName = ([System.IO.Path]::GetFileName($Matches[1]) -replace '[\\/:*?"<>|]', '_').Trim()
+                if (-not $cleanPdfName) { continue }
+                $pMs = New-Object System.IO.MemoryStream
+                $es = $ent.Open()
+                $es.CopyTo($pMs)
+                $es.Close()
+                $pdfBytes = $pMs.ToArray()
+                $pMs.Dispose()
+                if ($pdfBytes.Length -ge 32 -and [System.Text.Encoding]::ASCII.GetString($pdfBytes, 0, 5) -eq "%PDF-") {
+                    $sawValidPayload = $true
+                    $destPdf = Join-Path $PdfsDir $cleanPdfName
+                    if ($normMode -eq "overwrite" -or -not (Test-Path $destPdf -PathType Leaf)) {
+                        [System.IO.File]::WriteAllBytes($destPdf, $pdfBytes)
+                        $pdfsRestored++
+                    }
+                }
+                continue
+            }
+        }
+    } finally {
+        $zip.Dispose()
+        $ms.Dispose()
+    }
+
+    if (-not $sawValidPayload) {
+        throw "ZIP archive does not contain any recognizable AI Reading Companion backup data"
+    }
+    Invalidate-ArticleCaches
+    return @{
+        ok = $true
+        mode = $normMode
+        articlesAdded = [int]$articlesAdded
+        articlesUpdated = [int]$articlesUpdated
+        vocabAdded = [int]$vocabAdded
+        vocabUpdated = [int]$vocabUpdated
+        pdfsRestored = [int]$pdfsRestored
+        clientSettings = $restoredClientSettings
+    }
+}
+
 function Invoke-AntigravityService([string]$MethodName, [string]$JsonBody) {
     $url = "http://$($env:ANTIGRAVITY_LS_ADDRESS)/product.v1.ConversationService/$MethodName"
     $webReq = [System.Net.HttpWebRequest]::Create($url)
@@ -1331,6 +1825,57 @@ try {
                 continue
             }
 
+            if ($Path -eq "/api/articles/search" -and $Method -eq "GET") {
+                $qParam = [string]$Req.QueryString["q"]
+                $limRaw = [string]$Req.QueryString["limit"]
+                $limVal = 300
+                if ($limRaw -match '^\d+$') { $limVal = [int]$limRaw }
+                $searchRes = Search-ArticlesFullText -Query $qParam -Limit $limVal
+                Send-Json $Res ($JsonSerializer.Serialize($searchRes))
+                continue
+            }
+
+            if ($Path -eq "/api/backup/stats" -and $Method -eq "GET") {
+                $stObj = Get-LibraryBackupStats
+                Send-Json $Res ($JsonSerializer.Serialize($stObj))
+                continue
+            }
+
+            if ($Path -eq "/api/backup/export" -and ($Method -eq "GET" -or $Method -eq "POST")) {
+                $incPdfs = ($Req.QueryString["includePdfs"] -eq "1")
+                $clientSettings = $null
+                if ($Method -eq "POST") {
+                    $bBytes = Read-RequestBytes $Req
+                    if ($bBytes -and $bBytes.Length -gt 0) {
+                        try {
+                            $bObj = $JsonSerializer.DeserializeObject($Utf8NoBom.GetString($bBytes))
+                            if ($bObj -is [System.Collections.IDictionary]) {
+                                if ($bObj.ContainsKey("includePdfs")) { $incPdfs = [bool]$bObj["includePdfs"] }
+                                if ($bObj.ContainsKey("clientSettings")) { $clientSettings = $bObj["clientSettings"] }
+                            }
+                        } catch {}
+                    }
+                }
+                $zipBytes = Export-LibraryBackupZipBytes -IncludePdfs $incPdfs -ClientSettings $clientSettings
+                $stamp = [DateTime]::Now.ToString("yyyyMMdd")
+                $Res.Headers["Content-Disposition"] = "attachment; filename=`"AI_Reader_Backup_$stamp.zip`""
+                Send-Bytes -Response $Res -Bytes $zipBytes -ContentType "application/zip" -StatusCode 200
+                continue
+            }
+
+            if ($Path -eq "/api/backup/import" -and $Method -eq "POST") {
+                $impMode = [string]$Req.QueryString["mode"]
+                $zipPayload = Read-RequestBytes $Req
+                try {
+                    $impRes = Import-LibraryBackupZipBytes -ZipBytes $zipPayload -Mode $impMode
+                    Send-Json $Res ($JsonSerializer.Serialize($impRes))
+                } catch {
+                    $escE = ($_.Exception.Message -replace '\\', '\\\\' -replace '"', '\"' -replace "`r|`n", " ")
+                    Send-Json $Res "{`"ok`":false,`"error`":`"$escE`"}" 400
+                }
+                continue
+            }
+
             if ($Path -eq "/api/articles/batch" -and $Method -eq "POST") {
                 $bodyBytes = Read-RequestBytes $Req
                 $bodyText = $Utf8NoBom.GetString($bodyBytes).Trim()
@@ -1359,7 +1904,7 @@ try {
                         Get-ChildItem -Path $AudioDir -Filter "${sid}_*.wav" -ErrorAction SilentlyContinue |
                             ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
                     }
-                    $ShelfIndexCache.signature = ""
+                    Invalidate-ArticleCaches
                     Send-Json $Res "{`"ok`":true,`"deleted`":$deleted}"
                     continue
                 }
@@ -1414,7 +1959,7 @@ try {
                             $updated++
                         } catch {}
                     }
-                    $ShelfIndexCache.signature = ""
+                    Invalidate-ArticleCaches
                     Send-Json $Res "{`"ok`":true,`"updated`":$updated}"
                     continue
                 }
@@ -1445,7 +1990,7 @@ try {
                         continue
                     }
                     [System.IO.File]::WriteAllText($filePath, $bodyText, $Utf8NoBom)
-                    $ShelfIndexCache.signature = ""
+                    Invalidate-ArticleCaches
                     Send-Json $Res '{"ok":true}'
                     continue
                 }
@@ -1455,7 +2000,7 @@ try {
                         Remove-Item -Force $filePath
                     }
                     Get-ChildItem -Path $AudioDir -Filter "${id}_*.wav" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-                    $ShelfIndexCache.signature = ""
+                    Invalidate-ArticleCaches
                     Send-Json $Res '{"ok":true}'
                     continue
                 }
@@ -2186,8 +2731,52 @@ Output JSON Schema:
                 continue
             }
 
+            if ($Path -match "^/api/antigravity/cancel/([^/]+)$" -and $Method -eq "POST") {
+                $cancelId = [System.Uri]::UnescapeDataString($Matches[1])
+                if (-not $AntigravityJobs.ContainsKey($cancelId)) {
+                    Send-Json $Res '{"ok":true,"cancelled":false,"reason":"not_found_or_completed"}'
+                    continue
+                }
+                $cJob = $AntigravityJobs[$cancelId]
+                $AntigravityJobs.Remove($cancelId)
+                $CancelledAntigravityJobs[$cancelId] = [DateTime]::UtcNow
+                if ($CancelledAntigravityJobs.Count -gt 200) {
+                    $CancelledAntigravityJobs.Clear()
+                    $CancelledAntigravityJobs[$cancelId] = [DateTime]::UtcNow
+                }
+                if ($cJob.backend -eq "agy_cli_pool") {
+                    $recM = $cJob.cliModel
+                    $recA = $cJob.agyPath
+                    if ($cJob.worker) {
+                        Dispose-AgyWorker $cJob.worker
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($recA) -and -not [string]::IsNullOrWhiteSpace($recM)) {
+                        Ensure-StandbyAgyWorkers -AgyPath $recA -CliModel $recM -DesiredIdle 1
+                    }
+                } elseif (-not [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_LS_ADDRESS)) {
+                    try {
+                        $archBody = (@{ conversationId = $cancelId; annotations = @{ archived = $true } } | ConvertTo-Json -Depth 4 -Compress)
+                        $null = Invoke-AntigravityService -MethodName "UpdateConversation" -JsonBody $archBody
+                    } catch {}
+                }
+                if ($cJob.tempDir -and (Test-Path $cJob.tempDir)) {
+                    Remove-Item -Recurse -Force $cJob.tempDir -ErrorAction SilentlyContinue
+                }
+                $safeCancelId = ($cancelId -replace '\\', '\\\\' -replace '"', '\"')
+                Send-Json $Res "{`"ok`":true,`"cancelled`":true,`"jobId`":`"$safeCancelId`"}"
+                continue
+            }
+
             if ($Path -match "^/api/antigravity/poll/([^/]+)$" -and $Method -eq "GET") {
                 $jobId = [System.Uri]::UnescapeDataString($Matches[1])
+                if ($CancelledAntigravityJobs.ContainsKey($jobId)) {
+                    Send-Json $Res '{"done":true,"ok":false,"cancelled":true,"error":"Job cancelled by user"}'
+                    continue
+                }
+                if (-not $AntigravityJobs.ContainsKey($jobId) -and [string]::IsNullOrWhiteSpace($env:ANTIGRAVITY_LS_ADDRESS)) {
+                    Send-Json $Res '{"done":true,"ok":false,"error":"Unknown or expired jobId"}' 404
+                    continue
+                }
                 $job = if ($AntigravityJobs.ContainsKey($jobId)) { $AntigravityJobs[$jobId] } else { @{ backend = "conversation_service"; taskType = "ask"; tempDir = $null; startedAt = [DateTime]::UtcNow; sawRunning = $false; questionText = "" } }
 
                 $reply = ""

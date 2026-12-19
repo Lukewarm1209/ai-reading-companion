@@ -66,6 +66,16 @@ def make_synthetic_epub() -> bytes:
     return buf.getvalue()
 
 
+def read_all_frontend_app_js() -> str:
+    files = [ROOT_DIR / "public" / "app.js"] + sorted((ROOT_DIR / "public" / "modules").glob("*.js"))
+    return "\n".join(f.read_text(encoding="utf-8") for f in files)
+
+
+def read_all_frontend_css() -> str:
+    files = [ROOT_DIR / "public" / "styles.css"] + sorted((ROOT_DIR / "public" / "css").glob("*.css"))
+    return "\n".join(f.read_text(encoding="utf-8") for f in files)
+
+
 class StaticAndFrontendContractTests(unittest.TestCase):
     def test_tc003_posix_lf_line_endings(self):
         targets = [
@@ -89,6 +99,16 @@ class StaticAndFrontendContractTests(unittest.TestCase):
             "public/pdf-helper.js",
             "public/audio-recorder.js",
             "public/sample-article.js",
+            "public/modules/state.js",
+            "public/modules/utils.js",
+            "public/modules/bookshelf.js",
+            "public/modules/vocab-srs.js",
+            "public/modules/reader-audio.js",
+            "public/modules/tutor-practice.js",
+            "public/modules/importer-backup.js",
+            "public/css/bookshelf.css",
+            "public/css/reader-tutor.css",
+            "public/css/modals.css",
             "public/vendor/pdf.min.js",
             "public/vendor/pdf.worker.min.js",
             "public/vendor/pdf-lib.min.js",
@@ -115,14 +135,16 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         cjk = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
         readme = (ROOT_DIR / "README.md").read_text(encoding="utf-8")
         self.assertIsNone(cjk.search(readme), "CJK characters found in README.md")
-        for js in (ROOT_DIR / "public").glob("*.js"):
+        for js in (ROOT_DIR / "public").rglob("*.js"):
+            if "vendor" in js.parts:
+                continue
             for i, line in enumerate(js.read_text(encoding="utf-8").splitlines(), 1):
                 if line.strip().startswith("//"):
                     self.assertIsNone(cjk.search(line), f"CJK comment in {js.name}:{i}")
 
     def test_tc038_dom_id_contract(self):
         html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
-        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        app_js = read_all_frontend_app_js()
         known_ids = set(re.findall(r'\bid="([^"]+)"', html)) | set(re.findall(r'\bid="([^"]+)"', app_js))
         missing = [
             i for i in re.findall(r'document\.getElementById\("([^"]+)"\)', app_js)
@@ -138,7 +160,7 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         self.assertIn("ensurePdfLibLoaded", helper)
 
     def test_tc045_study_modes_silent_by_default(self):
-        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        app_js = read_all_frontend_app_js()
         self.assertRegex(
             app_js,
             r'SILENT_STUDY_MODES\s*=\s*new Set\(\["grammar",\s*"meaning",\s*"vocab"\]\)',
@@ -151,9 +173,9 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         self.assertRegex(app_js, r"data-replay-idx[\s\S]*?speakSnippet\(msg\.spokenReply,\s*true(?:,\s*btn)?\)")
 
     def test_tc046_eye_friendly_themes_and_no_red_word_highlight(self):
-        css = (ROOT_DIR / "public" / "styles.css").read_text(encoding="utf-8")
+        css = read_all_frontend_css()
         html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
-        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        app_js = read_all_frontend_app_js()
         self.assertIsNone(re.search(r"#e3120b|227,\s*18,\s*11", css, re.IGNORECASE))
         self.assertIn("body.sage-mode", css)
         self.assertIn("body.sepia-mode", css)
@@ -168,7 +190,7 @@ class StaticAndFrontendContractTests(unittest.TestCase):
 
     def test_tc047_ux_flow_polish_contracts(self):
         html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
-        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        app_js = read_all_frontend_app_js()
         gem_js = (ROOT_DIR / "public" / "gemini.js").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"\b(?:window\.)?(?:prompt|confirm)\s*\(", app_js))
         self.assertIsNone(re.search(r'dblclick",\s*\(\)\s*=>\s*\{\s*playSentenceAt', app_js))
@@ -196,7 +218,7 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         win_srv = (ROOT_DIR / "server.ps1").read_text(encoding="utf-8")
         mac_srv = (ROOT_DIR / "server_mac.py").read_text(encoding="utf-8")
         gem_js = (ROOT_DIR / "public" / "gemini.js").read_text(encoding="utf-8")
-        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
+        app_js = read_all_frontend_app_js()
         html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
         for tok in (
             "speaking_feedback",
@@ -213,8 +235,8 @@ class StaticAndFrontendContractTests(unittest.TestCase):
 
     def test_tc050_bookshelf_management_contracts(self):
         html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
-        app_js = (ROOT_DIR / "public" / "app.js").read_text(encoding="utf-8")
-        css = (ROOT_DIR / "public" / "styles.css").read_text(encoding="utf-8")
+        app_js = read_all_frontend_app_js()
+        css = read_all_frontend_css()
         for dom_id in (
             "btnDimCategory",
             "btnDimIssue",
@@ -245,6 +267,19 @@ class StaticAndFrontendContractTests(unittest.TestCase):
         for cls_sel in (".shelf-list-wrap", ".batch-action-bar", ".quick-peek-modal", ".star-toggle-btn"):
             self.assertIn(cls_sel, css)
         self.assertIsNone(re.search(r"\b(?:window\.)?(?:prompt|confirm)\s*\(", app_js))
+
+    def test_tc053_esm_and_css_modular_architecture(self):
+        html = (ROOT_DIR / "public" / "index.html").read_text(encoding="utf-8")
+        self.assertRegex(html, r'<script\s+type="module"\s+src="/app\.js"')
+        for sheet in ("/styles.css", "/css/bookshelf.css", "/css/reader-tutor.css", "/css/modals.css"):
+            self.assertIn(f'href="{sheet}"', html)
+        all_js = read_all_frontend_app_js()
+        self.assertNotIn("hydrateFullSearchIndexInBackground", all_js)
+        for fn in ("triggerServerFullTextSearch", "exportLibraryBackupZip", "importLibraryBackupZip"):
+            self.assertIn(fn, all_js)
+        mod_files = [ROOT_DIR / "public" / "app.js"] + sorted((ROOT_DIR / "public" / "modules").glob("*.js"))
+        for mf in mod_files:
+            self.assertLessEqual(len(mf.read_text(encoding="utf-8").splitlines()), 2200, f"{mf.name} exceeds budget")
 
 
 class ServerMacApiTests(unittest.TestCase):
@@ -443,6 +478,80 @@ class ServerMacApiTests(unittest.TestCase):
         self.assertEqual(json.loads(d_body.decode("utf-8"))["deleted"], 2)
         self.assertEqual(http_req("GET", f"{BASE_URL}/api/articles/mac_batch_1")[0], 404)
         self.assertEqual(http_req("GET", f"{BASE_URL}/api/audio/mac_batch_2_s0.wav")[0], 404)
+
+    def test_tc051_and_tc052_backup_restore_search_and_cancel(self):
+        art = {
+            "id": "mac_bkp_1",
+            "lang": "en-GB",
+            "category": "Science & technology",
+            "title": "Microgrid Resilience",
+            "starred": True,
+            "studyStatus": "done",
+            "progressPct": 100,
+            "tags": ["BackupTag"],
+            "paragraphs": [
+                {"sentences": [{"en": "Intro sentence.", "zh": "导语。"}]},
+                {"sentences": [{"en": "Hyperscale microgrids stabilize voltage.", "zh": "微网稳定电压。"}]},
+            ],
+            "vocabulary": [{"word": "dispatchable", "meaning_zh": "可调度的", "economist_usage": "dispatchable power"}],
+            "annotations": {"0": {"color": "yellow", "note": "Note 0"}},
+            "chatHistory": [{"role": "user", "text": "Q"}, {"role": "assistant", "text": "A"}],
+        }
+        self.assertEqual(
+            http_req("POST", f"{BASE_URL}/api/articles/mac_bkp_1", json.dumps(art).encode("utf-8"), "application/json")[0],
+            200,
+        )
+        self.assertEqual(
+            http_req(
+                "POST",
+                f"{BASE_URL}/api/vocab",
+                json.dumps([{"word": "resilience", "meaning_zh": "韧性", "srsLevel": 4, "reviewCount": 5}]).encode("utf-8"),
+                "application/json",
+            )[0],
+            200,
+        )
+
+        # TC-052: Server-side search & idempotent cancel
+        st_s, _, s_body = http_req("GET", f"{BASE_URL}/api/articles/search?q=microgrids")
+        self.assertEqual(st_s, 200)
+        s_matches = json.loads(s_body.decode("utf-8"))["matches"]
+        hit = next(x for x in s_matches if x["id"] == "mac_bkp_1")
+        self.assertEqual(hit["matchZone"], "正文原句匹配")
+        self.assertEqual(hit["sentIdx"], 1)
+
+        st_c, _, c_body = http_req("POST", f"{BASE_URL}/api/antigravity/cancel/no_such_job", b"{}", "application/json")
+        self.assertEqual(st_c, 200)
+        self.assertFalse(json.loads(c_body.decode("utf-8"))["cancelled"])
+
+        # TC-051: Backup export, Zip-Slip rejection & smart merge restore
+        st_exp, _, zip_bytes = http_req(
+            "POST",
+            f"{BASE_URL}/api/backup/export",
+            json.dumps({"includePdfs": False, "clientSettings": {"typography": {"theme": "sage"}}}).encode("utf-8"),
+            "application/json",
+        )
+        self.assertEqual(st_exp, 200)
+        self.assertTrue(zip_bytes.startswith(b"PK"))
+
+        evil_buf = io.BytesIO()
+        with zipfile.ZipFile(evil_buf, "w") as zf:
+            zf.writestr("../../evil.json", "{}")
+        st_evil, _, _ = http_req("POST", f"{BASE_URL}/api/backup/import?mode=merge", evil_buf.getvalue(), "application/zip")
+        self.assertEqual(st_evil, 400)
+
+        art_local = dict(art, starred=False, studyStatus="unread", progressPct=15, tags=["LocalTag"], annotations={"1": {"note": "Note 1"}}, chatHistory=[])
+        http_req("POST", f"{BASE_URL}/api/articles/mac_bkp_1", json.dumps(art_local).encode("utf-8"), "application/json")
+        st_imp, _, imp_body = http_req("POST", f"{BASE_URL}/api/backup/import?mode=merge", zip_bytes, "application/zip")
+        self.assertEqual(st_imp, 200)
+        self.assertEqual(json.loads(imp_body.decode("utf-8"))["articlesUpdated"], 1)
+        _, _, merged_raw = http_req("GET", f"{BASE_URL}/api/articles/mac_bkp_1")
+        merged = json.loads(merged_raw.decode("utf-8"))
+        self.assertTrue(merged["starred"])
+        self.assertEqual(merged["progressPct"], 100)
+        self.assertIn("BackupTag", merged["tags"])
+        self.assertIn("LocalTag", merged["tags"])
+        self.assertIn("0", merged["annotations"])
+        self.assertIn("1", merged["annotations"])
 
     def test_tc024_to_tc028_pdf_and_epub(self):
         pdf_bytes = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"

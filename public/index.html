@@ -6,6 +6,9 @@
   <title>AI Reading Companion · 多语种智能伴读与精讲台</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/css/bookshelf.css" />
+  <link rel="stylesheet" href="/css/reader-tutor.css" />
+  <link rel="stylesheet" href="/css/modals.css" />
 </head>
 <body>
   <!-- Top Header -->
@@ -78,6 +81,7 @@
           <button type="button" id="btnDimCategory" class="seg-btn active" title="按期刊/内容栏目浏览">🗂 栏目</button>
           <button type="button" id="btnDimIssue" class="seg-btn" title="按导入刊期、电子书或专题合集浏览">📚 刊期</button>
         </div>
+        <button type="button" id="btnOpenBackupSidebar" class="btn-link" title="学习数据备份与跨电脑无损恢复 (.zip)">📦</button>
         <button id="btnRefreshShelf" class="btn-link" title="重新扫描本地文章目录">🔄</button>
       </div>
       <div id="shelfCategoryList" class="shelf-cat-list"></div>
@@ -807,7 +811,10 @@
         <div id="settingsTestResult" class="test-result"></div>
       </div>
       <div class="modal-footer">
-        <button id="btnTestApi" class="btn btn-outline">🔌 测试连接</button>
+        <div class="modal-footer-actions">
+          <button type="button" id="btnTestApi" class="btn btn-outline">🔌 测试连接</button>
+          <button type="button" id="btnOpenBackupModal" class="btn btn-outline">📦 数据备份与迁移</button>
+        </div>
         <button id="btnSaveSettings" class="btn btn-primary">保存设置</button>
       </div>
     </div>
@@ -1076,6 +1083,52 @@
     </div>
   </div>
 
+  <!-- Modal 9: Full Library Backup & Cross-Device Seamless Migration (.zip) -->
+  <div id="backupModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>📦 学习数据全库备份与跨设备迁移 (Win ⇄ macOS)</h3>
+        <button class="modal-close" data-close-modal="backupModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="backupStatsBox" class="backup-stats-card">
+          <div class="backup-stats-label">📊 当前本地学习资产</div>
+          <div id="backupStatsText" class="backup-stats-value">正在统计本地书库、生词本与 PDF 原刊…</div>
+        </div>
+
+        <div class="backup-section-box">
+          <div class="form-field-title">1. 导出备份包 (.zip)</div>
+          <label class="form-field checkbox-inline">
+            <input type="checkbox" id="chkBackupIncludePdfs" />
+            <span>同时打包本地 <code>pdfs/</code> 原刊文件（换电脑或 Win ⇄ Mac 完整迁移时勾选；日常轻量备份可不勾）</span>
+          </label>
+          <div class="backup-export-row">
+            <span class="muted-small">自动包含所有已解析文章、双语批注、外教问答、生词 SRS 进度及界面排版偏好（不含敏感 API Key）</span>
+            <button type="button" id="btnExportBackupZip" class="btn btn-primary">📤 一键导出 .zip 备份包</button>
+          </div>
+        </div>
+
+        <div class="backup-section-box">
+          <div class="form-field-title">2. 从备份包恢复 / 跨设备合并 (.zip)</div>
+          <label class="form-field">
+            <span>导入冲突处理策略</span>
+            <select id="selectBackupImportMode">
+              <option value="merge" selected>智能增量合并（推荐：补齐缺失文章与词卡，保留双方最高阅读进度、批注与 SRS 等级）</option>
+              <option value="overwrite">覆盖同 ID 记录（用备份包版本替换本地同名文章、生词与 PDF）</option>
+            </select>
+          </label>
+          <div id="backupDropZone" class="drop-zone backup-drop-zone">
+            <input type="file" id="backupFileInput" accept=".zip,application/zip" class="hidden" />
+            <div class="drop-icon">📦</div>
+            <div class="drop-title">点击选择或将 AI_Reader_Backup_*.zip 拖拽到此处恢复</div>
+            <div class="drop-hint">支持 Windows 与 macOS 双向通用 · 自动校验归档完整性与安全路径</div>
+          </div>
+          <div id="backupImportResult" class="backup-result-box hidden"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
@@ -1084,6 +1137,6 @@
   <script src="/pdf-helper.js"></script>
   <script src="/gemini.js"></script>
   <script src="/audio-recorder.js"></script>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

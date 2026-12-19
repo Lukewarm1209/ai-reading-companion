@@ -162,6 +162,10 @@ Invoke-TestCase "TC-004" "Required runtime, vendor, and icon assets present" {
         "server.ps1", "server_mac.py", "README.md",
         "public\index.html", "public\styles.css", "public\app.js", "public\gemini.js",
         "public\pdf-helper.js", "public\audio-recorder.js", "public\sample-article.js",
+        "public\modules\state.js", "public\modules\utils.js", "public\modules\bookshelf.js",
+        "public\modules\vocab-srs.js", "public\modules\reader-audio.js",
+        "public\modules\tutor-practice.js", "public\modules\importer-backup.js",
+        "public\css\bookshelf.css", "public\css\reader-tutor.css", "public\css\modals.css",
         "public\vendor\pdf.min.js", "public\vendor\pdf.worker.min.js", "public\vendor\pdf-lib.min.js",
         "assets\ai-reader-icon.png", "assets\ai-reader.ico"
     )
@@ -201,7 +205,8 @@ Invoke-TestCase "TC-006" "English-only README.md and code comments" {
     $cjkRe = [regex]"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]"
     $readmeTxt = [System.IO.File]::ReadAllText((Join-Path $RootDir "README.md"), [System.Text.Encoding]::UTF8)
     Assert-True (-not $cjkRe.IsMatch($readmeTxt)) "CJK characters found in README.md"
-    foreach ($js in (Get-ChildItem (Join-Path $RootDir "public\*.js"))) {
+    $jsFiles = Get-ChildItem -Path (Join-Path $RootDir "public") -Recurse -Filter "*.js" | Where-Object { $_.FullName -notmatch "\\vendor\\" }
+    foreach ($js in $jsFiles) {
         $lines = [System.IO.File]::ReadAllLines($js.FullName, [System.Text.Encoding]::UTF8)
         for ($i = 0; $i -lt $lines.Length; $i++) {
             if ($lines[$i].Trim().StartsWith("//") -and $cjkRe.IsMatch($lines[$i])) {
@@ -211,14 +216,26 @@ Invoke-TestCase "TC-006" "English-only README.md and code comments" {
     }
 }
 
+function Read-AllFrontendAppJs {
+    $files = @((Join-Path $RootDir "public\app.js")) + @(Get-ChildItem (Join-Path $RootDir "public\modules") -Filter "*.js" | ForEach-Object { $_.FullName })
+    $parts = foreach ($f in $files) { [System.IO.File]::ReadAllText($f, [System.Text.Encoding]::UTF8) }
+    return ($parts -join "`n")
+}
+
+function Read-AllFrontendCss {
+    $files = @((Join-Path $RootDir "public\styles.css")) + @(Get-ChildItem (Join-Path $RootDir "public\css") -Filter "*.css" | ForEach-Object { $_.FullName })
+    $parts = foreach ($f in $files) { [System.IO.File]::ReadAllText($f, [System.Text.Encoding]::UTF8) }
+    return ($parts -join "`n")
+}
+
 # ============================================================
 # Suite 7 (Static Contracts): DOM ID Binding & Lazy PDF Check
 # ============================================================
 Write-Host "`n[Suite 7 - Static] Frontend DOM Contract & Lazy Loading" -ForegroundColor Yellow
 
-Invoke-TestCase "TC-038" "Every document.getElementById() in app.js exists in index.html or dynamic templates" {
+Invoke-TestCase "TC-038" "Every document.getElementById() in frontend modules exists in index.html or dynamic templates" {
     $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
-    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    $appJs = Read-AllFrontendAppJs
     $knownIds = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($m in [regex]::Matches($html, '\bid="([^"]+)"')) { [void]$knownIds.Add($m.Groups[1].Value) }
     foreach ($m in [regex]::Matches($appJs, '\bid="([^"]+)"')) { [void]$knownIds.Add($m.Groups[1].Value) }
@@ -229,7 +246,7 @@ Invoke-TestCase "TC-038" "Every document.getElementById() in app.js exists in in
             $missing += $idName
         }
     }
-    Assert-True ($missing.Count -eq 0) ("Missing HTML IDs referenced by app.js: " + ($missing -join ", "))
+    Assert-True ($missing.Count -eq 0) ("Missing HTML IDs referenced by frontend JS: " + ($missing -join ", "))
 }
 
 Invoke-TestCase "TC-039" "Zero render-blocking PDF vendor scripts in index.html & lazy loaders exported" {
@@ -240,8 +257,8 @@ Invoke-TestCase "TC-039" "Zero render-blocking PDF vendor scripts in index.html 
 }
 
 Invoke-TestCase "TC-045" "Grammar / Meaning / Vocab study modes stay silent by default across all entry points" {
-    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
-    Assert-True ($appJs -match 'SILENT_STUDY_MODES\s*=\s*new Set\(\["grammar",\s*"meaning",\s*"vocab"\]\)') "SILENT_STUDY_MODES set missing or incomplete in app.js"
+    $appJs = Read-AllFrontendAppJs
+    Assert-True ($appJs -match 'SILENT_STUDY_MODES\s*=\s*new Set\(\["grammar",\s*"meaning",\s*"vocab"\]\)') "SILENT_STUDY_MODES set missing or incomplete"
     Assert-True ($appJs -match '!SILENT_STUDY_MODES\.has\(mode\)') "submitTutorQuestion does not default study modes to silent"
     foreach ($m in [regex]::Matches($appJs, 'submitTutorQuestion\(\{[\s\S]*?\}\)')) {
         $call = $m.Value
@@ -253,26 +270,26 @@ Invoke-TestCase "TC-045" "Grammar / Meaning / Vocab study modes stay silent by d
 }
 
 Invoke-TestCase "TC-046" "Eye-friendly palette, 4-theme Sage support & zero red word highlight during TTS" {
-    $css = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\styles.css"), [System.Text.Encoding]::UTF8)
+    $css = Read-AllFrontendCss
     $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
-    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
-    Assert-True ($css -notmatch '#e3120b|227,\s*18,\s*11') "Found harsh bright red literal in styles.css"
-    Assert-True ($css -match 'body\.sage-mode' -and $css -match 'body\.sepia-mode' -and $css -match 'body\.dark-mode') "Missing eye-care theme classes in styles.css"
-    Assert-True ($css -match 'color-scheme:\s*dark' -and $css -match '--accent-solid:' -and $css -match '--seg-active-bg:') "Missing calibrated Dark Mode elevation/contrast tokens in styles.css"
+    $appJs = Read-AllFrontendAppJs
+    Assert-True ($css -notmatch '#e3120b|227,\s*18,\s*11') "Found harsh bright red literal in CSS"
+    Assert-True ($css -match 'body\.sage-mode' -and $css -match 'body\.sepia-mode' -and $css -match 'body\.dark-mode') "Missing eye-care theme classes in CSS"
+    Assert-True ($css -match 'color-scheme:\s*dark' -and $css -match '--accent-solid:' -and $css -match '--seg-active-bg:') "Missing calibrated Dark Mode elevation/contrast tokens in CSS"
     Assert-True ($html -match 'data-theme-pick="sage"') "Missing Sage eye-care theme button in index.html"
-    Assert-True ($appJs -match 'classList\.toggle\("sage-mode"') "Missing sage-mode toggle in app.js"
-    Assert-True ($appJs -notmatch 'activateKaraokeOnSentence|highlightKaraokeAtChar') "Word-level karaoke red highlight hook still present in app.js"
+    Assert-True ($appJs -match 'classList\.toggle\("sage-mode"') "Missing sage-mode toggle in frontend JS"
+    Assert-True ($appJs -notmatch 'activateKaraokeOnSentence|highlightKaraokeAtChar') "Word-level karaoke red highlight hook still present"
     Assert-True ($css -notmatch '\.ed-karaoke-word\.speaking\s*\{[^}]*background:\s*var\(--econ-red\)') "Red background still applied to .ed-karaoke-word.speaking"
 }
 
 Invoke-TestCase "TC-047" "UX flow polish: zero blocking prompt/confirm, dblclick lookup, splitters, abort & anchors" {
     $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
-    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    $appJs = Read-AllFrontendAppJs
     $gemJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\gemini.js"), [System.Text.Encoding]::UTF8)
-    Assert-True ($appJs -notmatch '\b(window\.)?(prompt|confirm)\s*\(') "Found blocking native prompt() or confirm() in app.js"
+    Assert-True ($appJs -notmatch '\b(window\.)?(prompt|confirm)\s*\(') "Found blocking native prompt() or confirm() in frontend JS"
     Assert-True ($appJs -notmatch 'dblclick",\s*\(\)\s*=>\s*\{\s*playSentenceAt') "dblclick on sentence still hijacks word selection for TTS"
     foreach ($hook in @("openInlineSentenceNoteEditor", "deleteArticleWithUndo", "initPaneResizers", "AbortController", "data-jump-sent", "data-toggle-para-zh", "data-play-sent")) {
-        Assert-True ($appJs.Contains($hook)) "Missing UX hook '$hook' in app.js"
+        Assert-True ($appJs.Contains($hook)) "Missing UX hook '$hook' in frontend JS"
     }
     foreach ($domId in @("continueReadingBar", "readerScrollProgressFill", "btnFollowSpeaking", "pdfSplitResizer", "tutorPaneResizer")) {
         Assert-True ($html.Contains("id=`"$domId`"")) "Missing DOM ID '$domId' in index.html"
@@ -284,7 +301,7 @@ Invoke-TestCase "TC-048" "Voice Q&A spoken grammar, phrasing & pronunciation coa
     $winSrv = [System.IO.File]::ReadAllText((Join-Path $RootDir "server.ps1"), [System.Text.Encoding]::UTF8)
     $macSrv = [System.IO.File]::ReadAllText((Join-Path $RootDir "server_mac.py"), [System.Text.Encoding]::UTF8)
     $gemJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\gemini.js"), [System.Text.Encoding]::UTF8)
-    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
+    $appJs = Read-AllFrontendAppJs
     $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
     foreach ($tok in @("speaking_feedback", "native_expression", "grammar_and_wording", "pronunciation_and_delivery")) {
         Assert-True ($winSrv.Contains($tok)) "server.ps1 missing oral coaching field '$tok'"
@@ -292,13 +309,13 @@ Invoke-TestCase "TC-048" "Voice Q&A spoken grammar, phrasing & pronunciation coa
         Assert-True ($gemJs.Contains($tok)) "gemini.js missing oral coaching field '$tok'"
     }
     Assert-True ($html.Contains('id="chkVoiceOralCoach"')) "index.html missing #chkVoiceOralCoach"
-    Assert-True ($appJs.Contains("oral-coach-card") -and $appJs.Contains("data-speak-oral-idx")) "app.js missing oral coaching card renderer"
+    Assert-True ($appJs.Contains("oral-coach-card") -and $appJs.Contains("data-speak-oral-idx")) "frontend JS missing oral coaching card renderer"
 }
 
 Invoke-TestCase "TC-050" "High-efficiency bookshelf management contracts (triage, list view, quick peek, batch bar, merge & dedup)" {
     $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
-    $appJs = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\app.js"), [System.Text.Encoding]::UTF8)
-    $css = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\styles.css"), [System.Text.Encoding]::UTF8)
+    $appJs = Read-AllFrontendAppJs
+    $css = Read-AllFrontendCss
     foreach ($domId in @(
         "btnDimCategory", "btnDimIssue", "btnLayoutList", "issueQuickActions",
         "btnToggleBatchMode", "batchActionBar", "btnBatchMerge", "btnBatchEditMeta",
@@ -312,12 +329,72 @@ Invoke-TestCase "TC-050" "High-efficiency bookshelf management contracts (triage
         "openBatchEditModal", "batchDeleteArticlesWithUndo", "batchExportMarkdown",
         "findExistingDuplicateArticle"
     )) {
-        Assert-True ($appJs.Contains($fn)) "app.js missing bookshelf management function '$fn'"
+        Assert-True ($appJs.Contains($fn)) "frontend JS missing bookshelf management function '$fn'"
     }
     foreach ($cls in @(".shelf-list-wrap", ".batch-action-bar", ".quick-peek-modal", ".star-toggle-btn")) {
-        Assert-True ($css.Contains($cls)) "styles.css missing bookshelf management selector '$cls'"
+        Assert-True ($css.Contains($cls)) "CSS missing bookshelf management selector '$cls'"
     }
-    Assert-True ($appJs -notmatch '\b(window\.)?(prompt|confirm)\s*\(') "Found blocking native prompt() or confirm() in app.js"
+    Assert-True ($appJs -notmatch '\b(window\.)?(prompt|confirm)\s*\(') "Found blocking native prompt() or confirm() in frontend JS"
+}
+
+Invoke-TestCase "TC-053" "Native ES Module & Domain CSS architecture linker, line-budget & zero-hydration-bloat contract" {
+    $html = [System.IO.File]::ReadAllText((Join-Path $RootDir "public\index.html"), [System.Text.Encoding]::UTF8)
+    Assert-True ($html -match '<script\s+type="module"\s+src="/app\.js"') "index.html must load /app.js as native ES module"
+    foreach ($sheet in @("/styles.css", "/css/bookshelf.css", "/css/reader-tutor.css", "/css/modals.css")) {
+        Assert-True ($html.Contains("href=`"$sheet`"")) "index.html missing parallel stylesheet '$sheet'"
+    }
+    $allJs = Read-AllFrontendAppJs
+    Assert-True ($allJs -notmatch 'hydrateFullSearchIndexInBackground') "Full-library background JSON hydration must be replaced by server-side search"
+    Assert-True ($allJs.Contains("triggerServerFullTextSearch") -and $allJs.Contains("exportLibraryBackupZip") -and $allJs.Contains("importLibraryBackupZip")) "Missing server search or backup/restore module hooks"
+
+    $pubDir = Join-Path $RootDir "public"
+    $modFiles = @((Join-Path $pubDir "app.js")) + @(Get-ChildItem (Join-Path $pubDir "modules") -Filter "*.js" | ForEach-Object { $_.FullName })
+    $exportsByFile = @{}
+    $localDeclsByFile = @{}
+    $importsByFile = @{}
+    $allSymbols = New-Object 'System.Collections.Generic.HashSet[string]'
+
+    foreach ($f in $modFiles) {
+        $full = [System.IO.Path]::GetFullPath($f)
+        $lineCount = ([System.IO.File]::ReadAllLines($full, [System.Text.Encoding]::UTF8)).Length
+        Assert-True ($lineCount -le 2200) "Module $(Split-Path $full -Leaf) exceeds 2200-line budget ($lineCount lines)"
+        $raw = [System.IO.File]::ReadAllText($full, [System.Text.Encoding]::UTF8)
+        $expSet = New-Object 'System.Collections.Generic.HashSet[string]'
+        $declSet = New-Object 'System.Collections.Generic.HashSet[string]'
+        $impList = New-Object System.Collections.ArrayList
+        foreach ($m in [regex]::Matches($raw, '(?m)^export\s+(?:async\s+function|function|const|let)\s+([a-zA-Z0-9_]+)')) {
+            [void]$expSet.Add($m.Groups[1].Value); [void]$declSet.Add($m.Groups[1].Value); [void]$allSymbols.Add($m.Groups[1].Value)
+        }
+        foreach ($m in [regex]::Matches($raw, '(?m)^(?:async\s+function|function|const|let)\s+([a-zA-Z0-9_]+)')) {
+            [void]$declSet.Add($m.Groups[1].Value); [void]$allSymbols.Add($m.Groups[1].Value)
+        }
+        foreach ($m in [regex]::Matches($raw, 'import\s*\{([\s\S]*?)\}\s*from\s*"([^"]+)"')) {
+            $names = @($m.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            $tFull = [System.IO.Path]::GetFullPath((Join-Path (Split-Path $full -Parent) $m.Groups[2].Value))
+            [void]$impList.Add(@{ target = $tFull; names = $names })
+        }
+        $exportsByFile[$full] = $expSet; $localDeclsByFile[$full] = $declSet; $importsByFile[$full] = $impList
+    }
+    foreach ($f in $modFiles) {
+        $full = [System.IO.Path]::GetFullPath($f)
+        $short = Split-Path $full -Leaf
+        $importedHere = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($imp in $importsByFile[$full]) {
+            Assert-True ($exportsByFile.ContainsKey($imp.target)) "[$short] Missing import target $($imp.target)"
+            foreach ($nm in $imp.names) {
+                [void]$importedHere.Add($nm)
+                Assert-True ($exportsByFile[$imp.target].Contains($nm)) "[$short] '$nm' is not exported by $(Split-Path $imp.target -Leaf)"
+            }
+        }
+        $body = [regex]::Replace([System.IO.File]::ReadAllText($full, [System.Text.Encoding]::UTF8), 'import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";?', '')
+        $body = [regex]::Replace($body, '(?m)^\s*//.*$', '')
+        foreach ($sym in $allSymbols) {
+            if ($localDeclsByFile[$full].Contains($sym) -or $importedHere.Contains($sym)) { continue }
+            if ($body -match "(?<![\.\w])$sym\b(?!\s*:)") {
+                throw "[$short] Unimported project symbol '$sym'"
+            }
+        }
+    }
 }
 
 # ============================================================
@@ -618,6 +695,127 @@ try {
         Assert-Equal $dObj.deleted 2 "Batch delete count"
         Assert-Equal (Invoke-HttpRaw "GET" "$BaseUrl/api/articles/batch_art_1").status 404 "Deleted article should 404"
         Assert-Equal (Invoke-HttpRaw "GET" "$BaseUrl/api/audio/batch_art_2_s0.wav").status 404 "Batch delete should purge cached WAV"
+    }
+
+    Invoke-TestCase "TC-052" "Server-side millisecond full-text search & backend-linked AI cancel endpoint" {
+        $searchArt = $Utf8NoBom.GetBytes((@{
+            id = "search_deep_1"
+            lang = "en-GB"
+            category = "Science & technology"
+            title = "Grid Flexibility"
+            summary_zh = "Overview of storage systems."
+            paragraphs = @(
+                @{ sentences = @(@{ en = "Introductory paragraph."; zh = "第一段导引。" }) },
+                @{ sentences = @(@{ en = "Hyperscale microgrids buffer intermittent renewable surges."; zh = "超大规模微电网可缓冲间歇性可再生能源波动。" }) }
+            )
+            vocabulary = @(
+                @{ word = "dispatchable"; phonetic = "/dɪˈspætʃəbl/"; meaning_zh = "可调度的"; economist_usage = "grid-scale dispatchable power" }
+            )
+        } | ConvertTo-Json -Depth 7 -Compress))
+        Assert-Equal (Invoke-HttpRaw "POST" "$BaseUrl/api/articles/search_deep_1" $searchArt "application/json").status 200 "Seed search_deep_1"
+
+        $rSent = Invoke-HttpRaw "GET" "$BaseUrl/api/articles/search?q=microgrids"
+        Assert-Equal $rSent.status 200 "Search endpoint status"
+        $sObj = $rSent.text | ConvertFrom-Json
+        Assert-Equal $sObj.ok $true "Search ok"
+        $hit1 = $sObj.matches | Where-Object { $_.id -eq "search_deep_1" } | Select-Object -First 1
+        Assert-True ($null -ne $hit1) "Expected search_deep_1 in sentence matches"
+        Assert-Equal $hit1.matchZone "正文原句匹配" "Expected body sentence matchZone"
+        Assert-Equal $hit1.sentIdx 1 "Expected 2nd sentence index (1)"
+        Assert-True ($hit1.snippet -match "microgrids") "Expected contextual snippet containing query"
+
+        $rVoc = (Invoke-HttpRaw "GET" "$BaseUrl/api/articles/search?q=dispatchable").text | ConvertFrom-Json
+        $hit2 = $rVoc.matches | Where-Object { $_.id -eq "search_deep_1" } | Select-Object -First 1
+        Assert-True ($null -ne $hit2 -and $hit2.matchZone -eq "核心词汇匹配") "Expected vocabulary matchZone"
+
+        $rCancel = Invoke-HttpRaw "POST" "$BaseUrl/api/antigravity/cancel/nonexistent_job_99" ($Utf8NoBom.GetBytes("{}")) "application/json"
+        Assert-Equal $rCancel.status 200 "Cancel endpoint idempotent status"
+        $cObj = $rCancel.text | ConvertFrom-Json
+        Assert-Equal $cObj.ok $true "Cancel response ok"
+        Assert-Equal $cObj.cancelled $false "Unknown job should report cancelled=false"
+    }
+
+    Invoke-TestCase "TC-051" "Full library .zip backup export, smart incremental merge restore & Zip-Slip rejection" {
+        $bkpArt = $Utf8NoBom.GetBytes((@{
+            id = "bkp_art_1"
+            lang = "en-GB"
+            category = "Finance & economics"
+            title = "Cross-Device Backup Article"
+            starred = $true
+            studyStatus = "done"
+            progressPct = 100
+            lastSentenceIdx = 1
+            tags = @("Macro", "BackupTag")
+            paragraphs = @(@{ sentences = @(@{ en = "First backup sentence."; zh = "第一句。" }, @{ en = "Second backup sentence."; zh = "第二句。" }) })
+            annotations = @{ "0" = @{ color = "yellow"; note = "Backup note 0" } }
+            chatHistory = @(@{ role = "user"; text = "Q1" }, @{ role = "assistant"; text = "A1" })
+        } | ConvertTo-Json -Depth 7 -Compress))
+        Assert-Equal (Invoke-HttpRaw "POST" "$BaseUrl/api/articles/bkp_art_1" $bkpArt "application/json").status 200 "Seed bkp_art_1"
+        $bkpVocab = $Utf8NoBom.GetBytes('[{"word":"resilience","meaning_zh":"韧性","srsLevel":4,"reviewCount":5,"known":false}]')
+        Assert-Equal (Invoke-HttpRaw "POST" "$BaseUrl/api/vocab" $bkpVocab "application/json").status 200 "Seed backup vocab"
+        $bkpPdf = [System.Text.Encoding]::ASCII.GetBytes("%PDF-1.4`n1 0 obj<<>>endobj`ntrailer<<>>`n%%EOF`n")
+        Assert-Equal (Invoke-HttpRaw "POST" "$BaseUrl/api/pdfs/Backup_Doc.pdf" $bkpPdf "application/pdf").status 200 "Seed backup PDF"
+
+        $stRes = (Invoke-HttpRaw "GET" "$BaseUrl/api/backup/stats").text | ConvertFrom-Json
+        Assert-True ($stRes.ok -eq $true -and $stRes.articleCount -ge 1 -and $stRes.vocabCount -eq 1 -and $stRes.pdfCount -ge 1) "Backup stats mismatch"
+
+        $expBody = $Utf8NoBom.GetBytes('{"includePdfs":true,"clientSettings":{"typography":{"theme":"sage"}}}')
+        $rExp = Invoke-HttpRaw "POST" "$BaseUrl/api/backup/export?includePdfs=1" $expBody "application/json"
+        Assert-Equal $rExp.status 200 "Export backup HTTP status"
+        Assert-True ($rExp.bytes.Length -gt 120 -and $rExp.bytes[0] -eq 0x50 -and $rExp.bytes[1] -eq 0x4B) "Exported payload is not a valid PK ZIP archive"
+
+        # Verify Zip-Slip archive is rejected with HTTP 400
+        Add-Type -AssemblyName System.IO.Compression
+        $evilMs = New-Object System.IO.MemoryStream
+        $evilZip = New-Object System.IO.Compression.ZipArchive($evilMs, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+        $evilEnt = $evilZip.CreateEntry("../../evil.json")
+        $es = $evilEnt.Open(); $eb = $Utf8NoBom.GetBytes('{"evil":true}'); $es.Write($eb, 0, $eb.Length); $es.Close()
+        $evilZip.Dispose()
+        $rEvil = Invoke-HttpRaw "POST" "$BaseUrl/api/backup/import?mode=merge" ($evilMs.ToArray()) "application/zip"
+        $evilMs.Dispose()
+        Assert-Equal $rEvil.status 400 "Zip-Slip path traversal archive must be rejected with HTTP 400"
+
+        # Mutate local state to simulate another device with partial progress + distinct local note/tag/vocab, and missing PDF
+        Remove-Item (Join-Path $TempPdfs "Backup_Doc.pdf") -Force -ErrorAction SilentlyContinue
+        $localMutatedArt = $Utf8NoBom.GetBytes((@{
+            id = "bkp_art_1"
+            lang = "en-GB"
+            category = "Finance & economics"
+            title = "Cross-Device Backup Article"
+            starred = $false
+            studyStatus = "unread"
+            progressPct = 20
+            lastSentenceIdx = 0
+            tags = @("LocalOnlyTag")
+            paragraphs = @(@{ sentences = @(@{ en = "First backup sentence."; zh = "第一句。" }, @{ en = "Second backup sentence."; zh = "第二句。" }) })
+            annotations = @{ "1" = @{ color = "green"; note = "Local note 1" } }
+            chatHistory = @()
+        } | ConvertTo-Json -Depth 7 -Compress))
+        $null = Invoke-HttpRaw "POST" "$BaseUrl/api/articles/bkp_art_1" $localMutatedArt "application/json"
+        $null = Invoke-HttpRaw "POST" "$BaseUrl/api/vocab" ($Utf8NoBom.GetBytes('[{"word":"resilience","meaning_zh":"韧性","srsLevel":1,"reviewCount":1},{"word":"autonomy","meaning_zh":"自主性","srsLevel":2,"reviewCount":2}]')) "application/json"
+
+        $rImp = Invoke-HttpRaw "POST" "$BaseUrl/api/backup/import?mode=merge" $rExp.bytes "application/zip"
+        Assert-Equal $rImp.status 200 "Backup merge import HTTP status"
+        $impObj = $rImp.text | ConvertFrom-Json
+        Assert-Equal $impObj.ok $true "Backup import ok"
+        Assert-Equal $impObj.articlesUpdated 1 "Expected 1 merged article"
+        Assert-Equal $impObj.vocabUpdated 1 "Expected 1 upgraded vocab SRS item"
+        Assert-Equal $impObj.pdfsRestored 1 "Expected missing Backup_Doc.pdf to be restored"
+        Assert-Equal $impObj.clientSettings.typography.theme "sage" "Expected clientSettings echoed back"
+
+        $mergedArt = (Invoke-HttpRaw "GET" "$BaseUrl/api/articles/bkp_art_1").text | ConvertFrom-Json
+        Assert-Equal $mergedArt.starred $true "Smart merge should preserve starred=true"
+        Assert-Equal $mergedArt.studyStatus "done" "Smart merge should preserve done status"
+        Assert-Equal $mergedArt.progressPct 100 "Smart merge should keep higher progressPct"
+        Assert-True (@($mergedArt.tags) -contains "BackupTag" -and @($mergedArt.tags) -contains "LocalOnlyTag") "Smart merge should union tags"
+        Assert-Equal $mergedArt.annotations.'0'.note "Backup note 0" "Smart merge should restore annotation 0"
+        Assert-Equal $mergedArt.annotations.'1'.note "Local note 1" "Smart merge should keep local annotation 1"
+        Assert-Equal @($mergedArt.chatHistory).Count 2 "Smart merge should keep richer chatHistory"
+
+        $mergedVoc = (Invoke-HttpRaw "GET" "$BaseUrl/api/vocab").text | ConvertFrom-Json
+        Assert-Equal @($mergedVoc).Count 2 "Merged vocab should contain both resilience and autonomy"
+        $resWord = $mergedVoc | Where-Object { $_.word -eq "resilience" } | Select-Object -First 1
+        Assert-Equal $resWord.srsLevel 4 "Smart merge should keep higher srsLevel (4)"
     }
 
     # ============================================================
