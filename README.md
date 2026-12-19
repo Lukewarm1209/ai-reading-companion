@@ -34,7 +34,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
    - Reconstructs 2-column and 3-column layouts in exact reading order while stripping advertisements, running headers/footers, and isolated chart noise.
 
 5. **Zero-Key Multilingual Neural TTS + Gemini 3.8 TTS**
-   - Defaults to **zero-key browser TTS** (`window.speechSynthesis`), automatically selecting the best exact-locale neural voice available in **Microsoft Edge / Chrome** (e.g., `Nanami`/`Keita` for `ja-JP`, `Denise`/`Henri` for `fr-FR`, `Katja`/`Conrad` for `de-DE`, `Elvira` for `es-ES`, `SunHi` for `ko-KR`, `Sonia`/`Ryan`/`Libby` for `en-GB`, `Xiaoxiao` for `zh-CN`), with a Windows `System.Speech` `/api/local-tts` fallback.
+   - Defaults to **zero-key browser TTS** (`window.speechSynthesis`), automatically selecting the best exact-locale neural voice available in **Microsoft Edge / Chrome** (e.g., `Nanami`/`Keita` for `ja-JP`, `Denise`/`Henri` for `fr-FR`, `Katja`/`Conrad` for `de-DE`, `Elvira` for `es-ES`, `SunHi` for `ko-KR`, `Sonia`/`Ryan`/`Libby` for `en-GB`, `Xiaoxiao` for `zh-CN`), with native OS fallback via `/api/local-tts` (Windows `System.Speech` or macOS `say` + `afconvert`).
    - Optional **Gemini Native TTS** batches full paragraphs in a single request (~80% fewer API calls), caches `.wav` files locally under `data/audio/`, and gracefully falls back to local TTS during `429` cooldown windows.
    - Supports variable playback speeds (`0.8x–1.3x`), bilingual toggle, and single-sentence shadowing loops.
 
@@ -51,7 +51,9 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 
 ## Quick Start
 
-> Zero external runtime dependencies: built on Windows PowerShell and `.NET HttpListener` (no Python or Node.js required).
+> Zero external package installs on both **Windows** (built-in PowerShell + `.NET HttpListener` + WinRT PDF) and **macOS** (built-in `python3` stdlib + Apple PDFKit JXA + `say`/`afconvert`).
+
+### Windows
 
 1. **Create the custom-icon `AI Reader` shortcut** (one-time after cloning):
    ```powershell
@@ -61,9 +63,9 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 2. **Double-click `AI Reader`** to launch silently:
    - Runs PowerShell completely hidden via `wscript.exe` (`scripts/launch-hidden.vbs`) with zero console window flash.
    - Automatically detects the active Windows system proxy (if enabled) and ensures the official **Antigravity CLI (`agy`)** is installed and signed in.
-   - Starts the local Reader server in the background on `http://localhost:8765/` (`-AutoShutdown` enabled) and opens it in **Microsoft Edge** (falling back to your default browser if Edge is unavailable) for the best selection of free multilingual neural TTS voices.
-   - **Automatic cleanup on close**: When you close all Reader browser tabs, the page sends a leave beacon and the hidden PowerShell server automatically exits after a 6-second grace period (surviving page refreshes `F5`, while leaving zero lingering PowerShell processes once closed).
-3. **Optional CLI lifecycle commands**:
+   - Starts the local Reader server (`server.ps1 -AutoShutdown`) in the background on `http://localhost:8765/` and opens it in **Microsoft Edge** (falling back to your default browser if Edge is unavailable).
+   - **Automatic cleanup on close**: Closing all Reader tabs triggers a leave beacon and exits the hidden PowerShell server automatically after a 6-second grace period (survives `F5` refreshes cleanly).
+3. **Optional Windows CLI commands**:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action launch
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action status
@@ -72,8 +74,35 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action setup
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\manage-reader.ps1 -Action interactive
    ```
-4. *(Optional)* Place legally obtained PDFs (magazines, books, journals, papers) into `pdfs/` in the repository root, then click **Import PDF** inside the web app to pick and parse pages.
-5. *(Optional)* To use **Google Gemini API Key** mode instead of Antigravity, open **Settings** in the top-right corner, switch to **Google Gemini API Key**, and enter your key.
+
+### macOS
+
+1. **Create the native `AI Reader.app` launcher** (one-time after cloning):
+   ```bash
+   chmod +x scripts/macos/*.sh server_mac.py
+   ./scripts/macos/create-app.sh
+   ```
+   This builds a native **`AI Reader.app`** bundle in the project root with a multi-resolution Retina `.icns` icon (converted from `assets/ai-reader-icon.png` via `sips` + `iconutil`) and `LSUIElement = true` (zero Terminal window).
+2. **Double-click `AI Reader` in Finder** (or drag it to your Dock):
+   - Detects active macOS System Settings proxy via `scutil --proxy` automatically.
+   - Ensures the official **Antigravity CLI (`agy`)** is installed and signed in (opens Terminal once only if initial sign-in is required).
+   - Starts `server_mac.py --auto-shutdown` detached in the background on `http://localhost:8765/` and opens **Microsoft Edge** (if installed) or your default macOS browser.
+   - **Automatic cleanup on close**: Closing all Reader tabs automatically stops `server_mac.py` after a 6-second grace period (survives page reloads cleanly).
+3. **Optional macOS CLI commands**:
+   ```bash
+   ./scripts/macos/manage-reader.sh launch
+   ./scripts/macos/manage-reader.sh status
+   ./scripts/macos/manage-reader.sh restart
+   ./scripts/macos/manage-reader.sh stop
+   ./scripts/macos/manage-reader.sh setup
+   ./scripts/macos/manage-reader.sh interactive
+   ```
+   *(Requirement: macOS 12+ with `python3` from Xcode Command Line Tools — run `xcode-select --install` if `python3` is not yet installed.)*
+
+### Optional Tips (Both Platforms)
+
+- Drag and drop any legally obtained PDF directly onto the Bookshelf window, or place files in `pdfs/` and click **Import PDF**.
+- To use **Google Gemini API Key** mode instead of Antigravity, open **Settings** in the top-right corner, switch to **Google Gemini API Key**, and enter your key.
 
 ---
 
@@ -81,15 +110,21 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 
 ```text
 ai-reading-companion/
-├── AI Reader.lnk           # [gitignored, generated] Extensionless custom-icon double-click shortcut
-├── server.ps1              # Zero-dependency HTTP server, WinRT PDF renderer, Antigravity (Session + CLI) / Gemini proxy, local TTS & auto-shutdown
+├── AI Reader.lnk           # [gitignored, Windows] Generated custom-icon shortcut
+├── AI Reader.app/          # [gitignored, macOS] Generated native macOS app bundle
+├── server.ps1              # Windows zero-dependency HTTP server, WinRT PDF renderer, Antigravity/Gemini proxy, SAPI TTS & auto-shutdown
+├── server_mac.py           # macOS/POSIX zero-dependency Python 3 server, PDFKit renderer, Antigravity/Gemini proxy, say/afconvert TTS & auto-shutdown
 ├── assets/
 │   ├── ai-reader.ico       # Multi-resolution Windows app icon
-│   └── ai-reader-icon.png  # Rounded transparent app icon artwork
+│   └── ai-reader-icon.png  # Rounded transparent app icon artwork (source for Windows .ico & macOS .icns)
 ├── scripts/
-│   ├── launch-hidden.vbs   # Zero-flash hidden PowerShell launcher invoked by the shortcut
-│   ├── manage-reader.ps1   # Antigravity CLI bootstrap & background server lifecycle manager
-│   └── create-shortcut.ps1 # Generates the local AI Reader custom-icon shortcut in the root folder
+│   ├── launch-hidden.vbs   # Windows zero-flash hidden PowerShell launcher
+│   ├── manage-reader.ps1   # Windows Antigravity CLI bootstrap & background server lifecycle manager
+│   ├── create-shortcut.ps1 # Generates the local Windows AI Reader shortcut
+│   └── macos/
+│       ├── render-pdf.jxa  # Native macOS PDFKit + AppKit PDF-to-JPEG page renderer
+│       ├── manage-reader.sh# macOS Antigravity CLI bootstrap & background server lifecycle manager
+│       └── create-app.sh   # Generates the local macOS AI Reader.app bundle with Retina .icns icon
 ├── public/
 │   ├── index.html          # Full-page bookshelf view + 2-column reader & tutor workspace
 │   ├── styles.css          # Light paper / dark themes, multilingual serif/CJK font stacks & responsive layout

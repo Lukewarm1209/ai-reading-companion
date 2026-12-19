@@ -1,0 +1,4 @@
+# Enforce Unix LF line endings on cross-platform macOS/POSIX scripts
+*.sh text eol=lf
+*.py text eol=lf
+*.jxa text eol=lf

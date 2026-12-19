@@ -2,8 +2,9 @@
 pdfs/
 data/
 
-# OS, shortcut, and editor artifacts
+# OS, shortcut, macOS app bundle, and editor artifacts
 *.lnk
+*.app/
 .DS_Store
 Thumbs.db
 *.log

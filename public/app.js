@@ -331,7 +331,7 @@
     }
   }
 
-  // Persistence Calls to server.ps1
+  // Persistence Calls to local backend server
   async function saveArticleToDisk(article) {
     try {
       await fetch(`/api/articles/${encodeURIComponent(article.id)}`, {

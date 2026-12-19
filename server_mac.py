@@ -1,0 +1,1357 @@
+#!/usr/bin/env python3
+"""
+Zero-dependency macOS (and POSIX) HTTP server for AI Reading Companion.
+Mirrors the full REST API contract of server.ps1 using only Python 3 stdlib
+plus native macOS tools (PDFKit via osascript JXA, say + afconvert, scutil).
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent
+PUBLIC_DIR = ROOT_DIR / "public"
+PDFS_DIR = ROOT_DIR / "pdfs"
+DATA_DIR = ROOT_DIR / "data"
+ARTICLES_DIR = DATA_DIR / "articles"
+AUDIO_DIR = DATA_DIR / "audio"
+TMP_JOBS_DIR = DATA_DIR / "tmp_jobs"
+VOCAB_FILE = DATA_DIR / "vocab.json"
+PID_FILE = DATA_DIR / "server.pid"
+RENDER_JXA = ROOT_DIR / "scripts" / "macos" / "render-pdf.jxa"
+
+for _d in (PUBLIC_DIR, PDFS_DIR, DATA_DIR, ARTICLES_DIR, AUDIO_DIR, TMP_JOBS_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+if not VOCAB_FILE.exists():
+    VOCAB_FILE.write_text("[]", encoding="utf-8")
+
+STATE_LOCK = threading.Lock()
+ANTIGRAVITY_JOBS = {}
+AGY_STATUS_CACHE = {"checked_at": 0.0, "result": None}
+MAC_VOICES_CACHE = None
+ACTIVE_CLIENTS = {}
+SAW_ANY_CLIENT = False
+EMPTY_SINCE_MONO = None
+STARTUP_MONO = time.monotonic()
+AUTO_SHUTDOWN = False
+IDLE_GRACE_SECONDS = 6
+SERVER_PORT = 8765
+HTTP_SERVER = None
+
+
+def init_system_proxy_env():
+    """Populate HTTP_PROXY/HTTPS_PROXY from macOS System Settings when unset."""
+    if os.environ.get("HTTP_PROXY") or os.environ.get("HTTPS_PROXY"):
+        return
+    if sys.platform != "darwin":
+        return
+    try:
+        out = subprocess.check_output(
+            ["scutil", "--proxy"], text=True, timeout=5, stderr=subprocess.DEVNULL
+        )
+    except Exception:
+        return
+
+    kv = {}
+    for line in out.splitlines():
+        m = re.match(r"^\s*([A-Za-z0-9_]+)\s*:\s*(.+?)\s*$", line)
+        if m:
+            kv[m.group(1)] = m.group(2)
+
+    http_proxy = ""
+    https_proxy = ""
+    if kv.get("HTTPEnable") == "1" and kv.get("HTTPProxy") and kv.get("HTTPPort"):
+        http_proxy = f"http://{kv['HTTPProxy']}:{kv['HTTPPort']}"
+    if kv.get("HTTPSEnable") == "1" and kv.get("HTTPSProxy") and kv.get("HTTPSPort"):
+        https_proxy = f"http://{kv['HTTPSProxy']}:{kv['HTTPSPort']}"
+    if not http_proxy and https_proxy:
+        http_proxy = https_proxy
+    if not https_proxy and http_proxy:
+        https_proxy = http_proxy
+    if http_proxy:
+        os.environ["HTTP_PROXY"] = http_proxy
+    if https_proxy:
+        os.environ["HTTPS_PROXY"] = https_proxy
+
+
+def safe_id(raw: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_\-\.]", "_", str(raw or ""))
+
+
+def is_within(base_dir: Path, candidate: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(base_dir.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def open_preferred_browser(url: str):
+    """Prefer Microsoft Edge for rich free multilingual neural TTS voices."""
+    if sys.platform == "darwin":
+        edge_apps = [
+            Path("/Applications/Microsoft Edge.app"),
+            Path.home() / "Applications" / "Microsoft Edge.app",
+        ]
+        for app in edge_apps:
+            if app.exists():
+                subprocess.Popen(
+                    ["open", "-a", str(app), url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+        subprocess.Popen(
+            ["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    else:
+        opener = shutil.which("xdg-open")
+        if opener:
+            subprocess.Popen(
+                [opener, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+
+
+def find_agy_bin() -> str:
+    found = shutil.which("agy")
+    if found and os.path.isfile(found):
+        return found
+    candidates = [
+        Path.home() / ".local" / "bin" / "agy",
+        Path("/opt/homebrew/bin/agy"),
+        Path("/usr/local/bin/agy"),
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def is_conversation_service_available() -> bool:
+    return bool(
+        os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+        and os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+    )
+
+
+def get_antigravity_backend_status(force_refresh: bool = False) -> dict:
+    agy_path = find_agy_bin()
+    if is_conversation_service_available():
+        return {
+            "available": True,
+            "mode": "conversation_service",
+            "signedIn": True,
+            "agyPath": agy_path,
+        }
+    if not agy_path:
+        return {
+            "available": False,
+            "mode": "none",
+            "signedIn": False,
+            "agyPath": "",
+        }
+    now = time.monotonic()
+    with STATE_LOCK:
+        cached = AGY_STATUS_CACHE["result"]
+        if not force_refresh and cached and (now - AGY_STATUS_CACHE["checked_at"] < 30.0):
+            return dict(cached)
+
+    signed_in = False
+    try:
+        proc = subprocess.run(
+            [agy_path, "login", "--status"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if "Signed in" in (proc.stdout or "") or proc.returncode == 0:
+            signed_in = True
+    except Exception:
+        signed_in = False
+
+    res = {
+        "available": signed_in,
+        "mode": "agy_cli" if signed_in else "agy_cli_unauthenticated",
+        "signedIn": signed_in,
+        "agyPath": agy_path,
+    }
+    with STATE_LOCK:
+        AGY_STATUS_CACHE["checked_at"] = now
+        AGY_STATUS_CACHE["result"] = res
+    return dict(res)
+
+
+def resolve_agy_cli_model(model_name: str) -> str:
+    m = (model_name or "").strip()
+    lower = m.lower()
+    if not lower or lower == "flash":
+        return "gemini-helium-high"
+    if lower == "flash_lite":
+        return "gemini-helium-low"
+    if lower == "pro":
+        return "gemini-4-neon-high"
+    return m
+
+
+def invoke_antigravity_service(method_name: str, payload: dict) -> dict:
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
+    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+    url = f"http://{addr}/product.v1.ConversationService/{method_name}"
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": token,
+        },
+    )
+    # Bypass HTTP proxy for loopback ConversationService calls
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=30) as resp:
+            txt = resp.read().decode("utf-8", errors="replace").strip()
+            return json.loads(txt) if txt else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace") or str(exc)
+        raise RuntimeError(f"Antigravity ConversationService.{method_name} failed: {detail}")
+    except Exception as exc:
+        raise RuntimeError(f"Antigravity ConversationService.{method_name} failed: {exc}")
+
+
+def get_antigravity_reply_text(conv_id: str) -> str:
+    logs_dir = (
+        Path.home()
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / conv_id
+        / ".system_generated"
+        / "logs"
+    )
+    full_path = logs_dir / "transcript_full.jsonl"
+    compact_path = logs_dir / "transcript.jsonl"
+    target = full_path if full_path.is_file() else (compact_path if compact_path.is_file() else None)
+    if not target:
+        return ""
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in reversed(lines):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+                if obj.get("type") == "PLANNER_RESPONSE":
+                    content = str(obj.get("content") or "").strip()
+                    if content:
+                        return content
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return ""
+
+
+def extract_json_payload(raw_text: str):
+    if not raw_text or not raw_text.strip():
+        return None
+    t = raw_text.strip()
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", t, flags=re.DOTALL)
+    if m:
+        t = m.group(1).strip()
+    first = t.find("{")
+    last = t.rfind("}")
+    if first < 0 or last <= first:
+        return None
+    candidate = t[first : last + 1]
+    try:
+        parsed = json.loads(candidate)
+        if isinstance(parsed, dict):
+            return candidate
+    except Exception:
+        pass
+    return None
+
+
+def render_pdf_pages_to_jpegs(pdf_path: Path, pages: list, out_dir: Path) -> list:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pages_csv = ",".join(str(int(p)) for p in pages if int(p) >= 1)
+
+    # Primary: native macOS PDFKit + AppKit renderer via JXA (zero dependencies)
+    if sys.platform == "darwin" and RENDER_JXA.is_file():
+        proc = subprocess.run(
+            [
+                "osascript",
+                "-l",
+                "JavaScript",
+                str(RENDER_JXA),
+                str(pdf_path),
+                str(out_dir),
+                pages_csv,
+                "1450",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if proc.returncode == 0:
+            raw = (proc.stdout or "").strip()
+            try:
+                paths = json.loads(raw)
+                if isinstance(paths, list) and paths:
+                    return paths
+            except Exception:
+                pass
+
+    # Fallback: Poppler pdftoppm if installed
+    pdftoppm = shutil.which("pdftoppm")
+    if pdftoppm:
+        target_pages = [int(p) for p in pages if int(p) >= 1] or [2, 3, 4, 5]
+        rendered = []
+        for p_num in target_pages:
+            prefix = out_dir / f"raw_{p_num:02d}"
+            res = subprocess.run(
+                [
+                    pdftoppm,
+                    "-jpeg",
+                    "-r",
+                    "150",
+                    "-f",
+                    str(p_num),
+                    "-l",
+                    str(p_num),
+                    "-singlefile",
+                    str(pdf_path),
+                    str(prefix),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            jpg = out_dir / f"raw_{p_num:02d}.jpg"
+            if res.returncode == 0 and jpg.is_file():
+                final_jpg = out_dir / f"page_{p_num:02d}.jpg"
+                jpg.replace(final_jpg)
+                rendered.append(str(final_jpg))
+        if rendered:
+            return rendered
+
+    raise RuntimeError(
+        "Failed to render PDF pages to JPEG. Ensure macOS PDFKit (osascript) or pdftoppm is available."
+    )
+
+
+def list_macos_voices() -> list:
+    global MAC_VOICES_CACHE
+    if MAC_VOICES_CACHE is not None:
+        return MAC_VOICES_CACHE
+    voices = []
+    if shutil.which("say"):
+        try:
+            out = subprocess.check_output(
+                ["say", "-v", "?"], text=True, timeout=10, stderr=subprocess.DEVNULL
+            )
+            for line in out.splitlines():
+                m = re.match(r"^(.+?)\s+([a-z]{2,3}[_-][A-Za-z0-9]{2,4})\s+#", line)
+                if m:
+                    voices.append(
+                        {
+                            "name": m.group(1).strip(),
+                            "locale": m.group(2).replace("_", "-"),
+                        }
+                    )
+        except Exception:
+            pass
+    MAC_VOICES_CACHE = voices
+    return voices
+
+
+def synthesize_local_tts_wav(text: str, target_lang: str) -> bytes:
+    if not shutil.which("say") or not shutil.which("afconvert"):
+        raise RuntimeError("macOS 'say' or 'afconvert' tool is not available on this system")
+
+    norm = (target_lang or "en-GB").strip().replace("_", "-")
+    base = norm.split("-")[0].lower()
+    voices = list_macos_voices()
+    chosen_voice = ""
+    for v in voices:
+        if v["locale"].lower() == norm.lower():
+            chosen_voice = v["name"]
+            break
+    if not chosen_voice and base:
+        for v in voices:
+            if v["locale"].split("-")[0].lower() == base:
+                chosen_voice = v["name"]
+                break
+    if not chosen_voice:
+        for v in voices:
+            if v["locale"].lower().startswith("en"):
+                chosen_voice = v["name"]
+                break
+
+    with tempfile.TemporaryDirectory(prefix="ai_reader_tts_") as td:
+        txt_path = Path(td) / "input.txt"
+        aiff_path = Path(td) / "out.aiff"
+        wav_path = Path(td) / "out.wav"
+        txt_path.write_text(text, encoding="utf-8")
+
+        cmd = ["say"]
+        if chosen_voice:
+            cmd.extend(["-v", chosen_voice])
+        cmd.extend(["-f", str(txt_path), "-o", str(aiff_path)])
+        subprocess.run(cmd, check=True, timeout=60, capture_output=True)
+        subprocess.run(
+            ["afconvert", "-f", "WAVE", "-d", "LEI16@22050", str(aiff_path), str(wav_path)],
+            check=True,
+            timeout=60,
+            capture_output=True,
+        )
+        return wav_path.read_bytes()
+
+
+def mime_type_for(path: Path) -> str:
+    ext = path.suffix.lower()
+    return {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".ico": "image/x-icon",
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".pdf": "application/pdf",
+        ".woff2": "font/woff2",
+    }.get(ext, "application/octet-stream")
+
+
+def build_antigravity_prompt(task_type: str, job_req: dict, read_tool_name: str, job_uid: str):
+    guardrail = (
+        "CRITICAL: Do NOT call write_file, edit_file, write_to_file, replace_file_content, "
+        "multi_replace_file_content, run_command, exit_plan_mode, ask_question, or update_steps. "
+        "Reply directly with ONLY a valid JSON object matching the schema below (no extra commentary)."
+    )
+    question_text = str(job_req.get("questionText") or "")
+    conv_title = f"AI Reader · {task_type}"
+    temp_dir = None
+
+    if task_type in ("ask", "ask_voice"):
+        article = job_req.get("article") or {}
+        art_title = str(article.get("title") or "")
+        art_section = str(article.get("section") or "General")
+        art_subtitle = str(article.get("subtitle") or "")
+        art_lang = str(article.get("lang") or "en-GB").strip() or "en-GB"
+        paras = article.get("paragraphs") or []
+        full_lines = []
+        for idx, p in enumerate(paras, start=1):
+            s_texts = [str(st.get("en") or "") for st in (p.get("sentences") or [])]
+            full_lines.append(f"[Paragraph {idx}] " + " ".join(s_texts))
+        full_text = "\n".join(full_lines).strip()
+
+        anchor_para = str(job_req.get("anchorParagraphText") or "")
+        anchor_sent = str(job_req.get("anchorSentence") or "")
+        selected_text = str(job_req.get("selectedText") or "")
+        mode = str(job_req.get("mode") or "auto")
+        recent_history = (job_req.get("recentHistory") or [])[-6:]
+        hist_lines = []
+        for h in recent_history:
+            h_role = str(h.get("role") or "user")
+            h_text = str(h.get("text") or "")
+            if len(h_text) > 600:
+                h_text = h_text[:600] + "..."
+            hist_lines.append(f"{h_role}: {h_text}")
+        hist_block = "\n".join(hist_lines) if hist_lines else "(none)"
+
+        tool_rule = f"{guardrail} Do NOT call any tools at all."
+        if task_type == "ask_voice":
+            b64_audio = str(job_req.get("audioWavBase64") or "").strip()
+            if not b64_audio:
+                return None, None, None, None, ("Missing audioWavBase64 for ask_voice", 400)
+            temp_dir = TMP_JOBS_DIR / job_uid
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = temp_dir / "question.wav"
+            wav_path.write_bytes(base64.b64decode(b64_audio))
+            tool_rule = f"{guardrail} Call ONLY {read_tool_name} on this exact audio file path: {wav_path}"
+            task_block = (
+                f"The learner recorded a spoken question (in Chinese, English, or the article's language: {art_lang}) "
+                f"in the WAV file at: {wav_path}\n"
+                'First transcribe their exact spoken question into "user_question_transcript", '
+                "then answer it thoroughly in context of the anchored sentence."
+            )
+            conv_title = f"AI Reader Voice QA · {art_title}"
+        else:
+            directive = question_text
+            if not directive.strip():
+                if mode == "grammar":
+                    sel_part = f' focusing on "{selected_text}" and' if selected_text else ""
+                    directive = f"请重点拆解{sel_part}当前句子的语法结构、核心成分与表达亮点（按文章语种 {art_lang} 适配分析）。"
+                elif mode == "meaning":
+                    directive = "请结合上下文解释这句话的深层含义、背景逻辑以及作者的态度。"
+                elif mode == "vocab":
+                    target_v = selected_text or anchor_sent
+                    directive = f'请精讲 "{target_v}" 中的核心地道词汇、读音/词形变化、常见搭配与语境义，并给仿写例句。'
+                else:
+                    directive = "请详细解析这句话的语法结构、核心词汇和句意。"
+            question_text = directive
+            task_block = f"Learner's question: {directive}"
+            conv_title = f"AI Reader QA · {art_title}"
+
+        base_lang = re.split(r"[-_]", art_lang)[0].lower()
+        if base_lang == "ja":
+            lang_guide = "日语文章精讲重点：标注汉字读音（假名/振假名）、拆解助词作用、动词/形容词活用、敬语/礼貌等级与句型连接，并给 1-2 个自然仿写例句。"
+        elif base_lang == "ko":
+            lang_guide = "韩语文章精讲重点：拆解谚文词形、助词、词尾活用、敬语/半语等级与固定表达，并给 1-2 个自然仿写例句。"
+        elif base_lang == "zh":
+            lang_guide = "中文文章精讲重点：梳理核心论点与逻辑链、修辞手法、典故/术语与书面表达亮点，并给 1-2 个同类表达仿写例句。"
+        else:
+            lang_guide = f"外语文章（语种 {art_lang}）精讲重点：先提炼句子主干 (S-V-O / 核心谓语)，再逐层拆解从句、非谓语、倒装、变位/格变化、时态语态与习语/双关，并给 1-2 个地道仿写例句。"
+
+        sel_line = f'\n- Selected phrase: "{selected_text}"' if selected_text else ""
+        prompt_text = f"""{tool_rule}
+
+你是一位精通多语种阅读、外刊学术写作与语法教学的资深双语精读导师（当前文章语种：{art_lang}）。
+
+【当前文章】
+- Language: {art_lang}
+- Section: {art_section}
+- Title: {art_title}
+- Subtitle: {art_subtitle}
+- Full text:
+{full_text}
+
+【当前锚定位置】
+- Paragraph: {anchor_para}
+- Anchored sentence: {anchor_sent}{sel_line}
+
+【语言适配指令】
+{lang_guide}
+
+【最近对话上下文】
+{hist_block}
+
+【任务】
+{task_block}
+
+【输出 JSON Schema】
+{{
+  "user_question_transcript": "string (语音提问填写转写文本；文字提问原样回填)",
+  "answer_markdown": "string (详尽的 Markdown 精讲：语法拆解按上方语言适配指令执行并附 1-2 个仿写例句；词汇讲读音/词形、本义 vs 语境引申义与搭配；内容讲清逻辑链与现实背景)",
+  "spoken_reply": "string (100~180字的口语化中文+原文关键表达解答，不含任何星号/井号等 Markdown 符号，适合直接朗读)",
+  "key_takeaway": {{ "word": "string", "meaning_zh": "string", "source_sentence": "string" }}
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
+    if task_type == "parse_text":
+        raw_text = str(job_req.get("rawText") or "")
+        custom_title = str(job_req.get("customTitle") or "")
+        title_hint = f"Title hint: {custom_title}\n" if custom_title else ""
+        conv_title = "AI Reader Parse Text"
+        prompt_text = f"""{guardrail} Do NOT call any tools at all.
+
+You are a multilingual editorial parser and reading tutor. The article below may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.).
+1. Auto-detect the article's BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN", "it-IT", "pt-BR", "ru-RU").
+2. Structure the article verbatim into paragraphs and individual sentences. Put each original verbatim sentence in "en" (regardless of language). Do NOT alter, translate, summarize, or omit any source sentence in "en".
+3. Put an accurate Chinese translation into "zh". If the source language is already Chinese, put a concise plain-Chinese paraphrase or analytical note into "zh".
+4. Provide a concise 2-3 sentence Chinese overview in "summary_zh", pick a fitting "category" (e.g. News & Magazines, Books & Essays, Academic & Papers, Tech & Engineering, Business, Finance & economics, Science & technology, Culture, or a matching publication section), 2-5 concise "tags", and 5-8 high-value "vocabulary" items (with "phonetic" containing IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining stylistic/grammar nuance in context).
+5. Rate the article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner/simple everyday sentences, 2=Elementary/clear general prose, 3=Intermediate/standard journalism or essays, 4=Advanced/dense analytical prose with idioms or complex clauses, 5=Expert/highly technical, financial, or literary prose with heavy allusions or intricate syntax) and write a concise Chinese reason (<=22 chars) in "difficulty_reason".
+{title_hint}
+Article text:
+{raw_text}
+
+Output JSON Schema:
+{{
+  "lang": "string",
+  "category": "string",
+  "section": "string",
+  "title": "string",
+  "subtitle": "string",
+  "summary_zh": "string",
+  "difficulty": 3,
+  "difficulty_reason": "string",
+  "tags": [ "string" ],
+  "paragraphs": [ {{ "sentences": [ {{ "en": "string", "zh": "string" }} ] }} ],
+  "vocabulary": [ {{ "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" }} ]
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
+    if task_type == "rate_difficulty":
+        article = job_req.get("article") or {}
+        art_title = str(article.get("title") or "")
+        art_section = str(article.get("section") or "General")
+        art_lang = str(article.get("lang") or "en-GB")
+        samples = []
+        for p in article.get("paragraphs") or []:
+            for st in p.get("sentences") or []:
+                samples.append(str(st.get("en") or ""))
+                if len(samples) >= 18:
+                    break
+            if len(samples) >= 18:
+                break
+        conv_title = f"AI Reader Rate Difficulty · {art_title}"
+        prompt_text = f"""{guardrail} Do NOT call any tools at all.
+
+You are a multilingual reading-level evaluator. Rate the reading difficulty of the article below on a 1 to 5 star integer scale:
+- 1: Beginner (short simple sentences, basic high-frequency vocabulary)
+- 2: Elementary (clear everyday news or narrative, light idioms)
+- 3: Intermediate (standard quality journalism/essays, moderate clauses and vocabulary)
+- 4: Advanced (dense analytical journalism, complex syntax, idioms/metaphors, domain terms)
+- 5: Expert (highly technical academic/financial/literary prose, heavy allusions, intricate inversions)
+
+Article metadata:
+- Language: {art_lang}
+- Section: {art_section}
+- Title: {art_title}
+- Excerpt:
+{chr(10).join(samples).strip()}
+
+Output JSON Schema:
+{{
+  "difficulty": 3,
+  "difficulty_reason": "string (concise Chinese reason <= 22 chars)"
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
+    if task_type in ("parse_pdf", "scan_toc"):
+        pdf_name = str(job_req.get("pdfName") or "").strip()
+        pdf_b64 = str(job_req.get("pdfBase64") or "").strip()
+        temp_dir = TMP_JOBS_DIR / job_uid
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
+        if pdf_name:
+            cand = (PDFS_DIR / pdf_name).resolve()
+            if not is_within(PDFS_DIR, cand) or not cand.is_file():
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                return None, None, None, None, ("PDF file not found in local pdfs directory", 404)
+            pdf_path = cand
+        elif pdf_b64:
+            pdf_path = temp_dir / "input.pdf"
+            pdf_path.write_bytes(base64.b64decode(pdf_b64))
+        else:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return None, None, None, None, ("Missing pdfName or pdfBase64", 400)
+
+        page_nums = [int(p) for p in (job_req.get("pages") or [])] if task_type == "parse_pdf" else []
+        img_paths = render_pdf_pages_to_jpegs(pdf_path, page_nums, temp_dir)
+        path_list_text = "\n".join(f"- {p}" for p in img_paths)
+
+        if task_type == "scan_toc":
+            conv_title = "AI Reader Scan TOC"
+            prompt_text = f"""{guardrail} Call ONLY {read_tool_name} on these exact JPEG image paths:
+{path_list_text}
+
+Inspect these pages from a multilingual PDF publication (magazine, book, journal, or research paper — Table of Contents / Contents pages).
+Auto-detect the primary BCP-47 language code ("lang") and extract all listed articles/chapters with section, title, and printed page number.
+
+Output JSON Schema:
+{{
+  "issue_date_or_title": "string",
+  "lang": "string",
+  "items": [ {{ "section": "string", "title": "string", "printed_page": "string" }} ]
+}}
+"""
+        else:
+            page_range_label = str(job_req.get("pageRangeLabel") or "")
+            conv_title = f"AI Reader Parse PDF ({page_range_label})"
+            prompt_text = f"""{guardrail} Call ONLY {read_tool_name} on these exact JPEG image paths:
+{path_list_text}
+
+You are an expert multilingual editorial typesetter and reading tutor. The PDF may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.) and may be a magazine, book, journal, or paper.
+Inspect these rendered PDF page images ({page_range_label}) and extract ALL editorial articles/sections in exact reading order:
+1. Auto-detect each article's BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN", "it-IT", "pt-BR", "ru-RU").
+2. Reconstruct 2-column / 3-column layouts faithfully without scrambling columns or breaking hyphenated words across line wraps.
+3. EXCLUDE advertisements, running headers/footers, page numbers, subscription promos, and isolated chart axis numbers.
+4. Preserve every sentence of the article body VERBATIM in its ORIGINAL language inside the field "en" (regardless of language). Do NOT translate, summarize, or skip body paragraphs in "en".
+5. Provide fluent, accurate Chinese sentence translations in "zh" (if the source language is already Chinese, provide a concise plain-Chinese note/paraphrase). Provide a concise 2-3 sentence Chinese summary in "summary_zh", a fitting "category", 2-5 concise "tags", and 4-8 high-value "vocabulary" items ("phonetic" holds IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining style/grammar nuance).
+6. Rate each article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner, 2=Elementary, 3=Intermediate, 4=Advanced, 5=Expert) based on syntax complexity, vocabulary density, idioms/allusions, and domain knowledge, plus a concise Chinese reason (<=22 chars) in "difficulty_reason".
+
+Output JSON Schema:
+{{
+  "articles": [
+    {{
+      "lang": "string",
+      "category": "string",
+      "section": "string",
+      "title": "string",
+      "subtitle": "string",
+      "summary_zh": "string",
+      "difficulty": 3,
+      "difficulty_reason": "string",
+      "tags": [ "string" ],
+      "paragraphs": [ {{ "sentences": [ {{ "en": "string", "zh": "string" }} ] }} ],
+      "vocabulary": [ {{ "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" }} ]
+    }}
+  ]
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
+    return None, None, None, None, ("Unsupported taskType", 400)
+
+
+class ReaderRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        return
+
+    def _read_body(self) -> bytes:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0:
+            return b""
+        return self.rfile.read(length)
+
+    def _send_bytes(self, data: bytes, content_type: str, status: int = 200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def _send_json(self, obj_or_str, status: int = 200):
+        txt = obj_or_str if isinstance(obj_or_str, str) else json.dumps(obj_or_str, ensure_ascii=False)
+        self._send_bytes(txt.encode("utf-8"), "application/json; charset=utf-8", status)
+
+    def _client_id_from_req(self, query_params: dict, body: bytes) -> str:
+        cid = (query_params.get("clientId") or [""])[0].strip()
+        if cid:
+            return cid
+        if body:
+            try:
+                obj = json.loads(body.decode("utf-8", errors="replace"))
+                if isinstance(obj, dict) and str(obj.get("clientId") or "").strip():
+                    return str(obj["clientId"]).strip()
+            except Exception:
+                pass
+        return "default"
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method: str):
+        global SAW_ANY_CLIENT, EMPTY_SINCE_MONO
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+
+        try:
+            if path == "/api/open-browser" and method == "POST":
+                open_preferred_browser(f"http://localhost:{SERVER_PORT}/")
+                self._send_json({"ok": True})
+                return
+
+            if path == "/api/client/ping" and method == "POST":
+                body = self._read_body()
+                cid = self._client_id_from_req(query, body)
+                with STATE_LOCK:
+                    ACTIVE_CLIENTS[cid] = time.monotonic()
+                    SAW_ANY_CLIENT = True
+                    EMPTY_SINCE_MONO = None
+                    cnt = len(ACTIVE_CLIENTS)
+                self._send_json({"ok": True, "activeClients": cnt})
+                return
+
+            if path == "/api/client/leave" and method == "POST":
+                body = self._read_body()
+                cid = self._client_id_from_req(query, body)
+                with STATE_LOCK:
+                    ACTIVE_CLIENTS.pop(cid, None)
+                    if not ACTIVE_CLIENTS and SAW_ANY_CLIENT:
+                        EMPTY_SINCE_MONO = time.monotonic()
+                    cnt = len(ACTIVE_CLIENTS)
+                self._send_json({"ok": True, "activeClients": cnt})
+                return
+
+            if path == "/api/shutdown" and method == "POST":
+                host = (self.client_address[0] or "") if self.client_address else ""
+                if host not in ("127.0.0.1", "::1", "localhost"):
+                    self._send_json({"ok": False, "error": "Forbidden"}, 403)
+                    return
+                self._send_json({"ok": True, "stopping": True})
+                if HTTP_SERVER is not None:
+                    threading.Thread(target=HTTP_SERVER.shutdown, daemon=True).start()
+                return
+
+            if path == "/api/health" and method == "GET":
+                ag = get_antigravity_backend_status()
+                with STATE_LOCK:
+                    cnt = len(ACTIVE_CLIENTS)
+                self._send_json(
+                    {
+                        "ok": True,
+                        "port": SERVER_PORT,
+                        "pid": os.getpid(),
+                        "platform": sys.platform,
+                        "dataDir": str(DATA_DIR),
+                        "antigravityAvailable": ag["available"],
+                        "antigravityMode": ag["mode"],
+                        "autoShutdown": AUTO_SHUTDOWN,
+                        "activeClients": cnt,
+                    }
+                )
+                return
+
+            if path == "/api/articles" and method == "GET":
+                files = sorted(
+                    ARTICLES_DIR.glob("*.json"),
+                    key=lambda f: f.stat().st_mtime,
+                    reverse=True,
+                )
+                items = []
+                for f in files:
+                    txt = f.read_text(encoding="utf-8", errors="replace").strip()
+                    if txt.startswith("{"):
+                        items.append(txt)
+                self._send_json("[" + ",".join(items) + "]")
+                return
+
+            m = re.match(r"^/api/articles/([^/]+)$", path)
+            if m:
+                art_id = safe_id(urllib.parse.unquote(m.group(1)))
+                fp = ARTICLES_DIR / f"{art_id}.json"
+                if method == "GET":
+                    if fp.is_file():
+                        self._send_json(fp.read_text(encoding="utf-8"))
+                    else:
+                        self._send_json({"error": "Article not found"}, 404)
+                    return
+                if method in ("POST", "PUT"):
+                    body_txt = self._read_body().decode("utf-8", errors="replace").strip()
+                    if not body_txt.startswith("{"):
+                        self._send_json({"error": "Invalid JSON object"}, 400)
+                        return
+                    fp.write_text(body_txt, encoding="utf-8")
+                    self._send_json({"ok": True})
+                    return
+                if method == "DELETE":
+                    if fp.is_file():
+                        fp.unlink(missing_ok=True)
+                    for wav in AUDIO_DIR.glob(f"{art_id}_*.wav"):
+                        wav.unlink(missing_ok=True)
+                    self._send_json({"ok": True})
+                    return
+
+            m = re.match(r"^/api/audio/([^/]+)$", path)
+            if m:
+                key = safe_id(urllib.parse.unquote(m.group(1)))
+                if not key.endswith(".wav"):
+                    key += ".wav"
+                ap = AUDIO_DIR / key
+                if method == "GET":
+                    if ap.is_file():
+                        self._send_bytes(ap.read_bytes(), "audio/wav", 200)
+                    else:
+                        self._send_json({"cached": False}, 404)
+                    return
+                if method in ("POST", "PUT"):
+                    wav_bytes = self._read_body()
+                    if len(wav_bytes) < 44:
+                        self._send_json({"error": "Audio payload too short"}, 400)
+                        return
+                    ap.write_bytes(wav_bytes)
+                    self._send_json({"ok": True})
+                    return
+
+            if path == "/api/pdfs" and method == "GET":
+                pdfs = sorted(
+                    PDFS_DIR.glob("*.pdf"),
+                    key=lambda f: f.stat().st_mtime,
+                    reverse=True,
+                )
+                out = [
+                    {
+                        "name": pf.name,
+                        "sizeMB": str(round(pf.stat().st_size / (1024 * 1024), 2)),
+                    }
+                    for pf in pdfs
+                    if pf.is_file()
+                ]
+                self._send_json(out)
+                return
+
+            m = re.match(r"^/api/pdfs/(.+)$", path)
+            if m:
+                raw_name = urllib.parse.unquote(m.group(1))
+                if method == "GET":
+                    cand = (PDFS_DIR / raw_name).resolve()
+                    if not is_within(PDFS_DIR, cand):
+                        self._send_json({"error": "Forbidden"}, 403)
+                        return
+                    if cand.is_file():
+                        self._send_bytes(cand.read_bytes(), "application/pdf", 200)
+                    else:
+                        self._send_json({"error": "PDF not found"}, 404)
+                    return
+                if method in ("POST", "PUT"):
+                    clean = os.path.basename(raw_name)
+                    clean = re.sub(r'[\\/:*?"<>|]', "_", clean).strip()
+                    if not clean:
+                        clean = time.strftime("imported_%Y%m%d_%H%M%S.pdf")
+                    if not clean.lower().endswith(".pdf"):
+                        clean += ".pdf"
+                    dest = (PDFS_DIR / clean).resolve()
+                    if not is_within(PDFS_DIR, dest):
+                        self._send_json({"ok": False, "error": "Forbidden filename"}, 403)
+                        return
+                    pdf_bytes = self._read_body()
+                    if len(pdf_bytes) < 32:
+                        self._send_json({"ok": False, "error": "Empty or invalid PDF payload"}, 400)
+                        return
+                    if not pdf_bytes.startswith(b"%PDF-"):
+                        self._send_json(
+                            {"ok": False, "error": "Uploaded file is not a valid PDF document"},
+                            400,
+                        )
+                        return
+                    dest.write_bytes(pdf_bytes)
+                    size_mb = str(round(len(pdf_bytes) / (1024 * 1024), 2))
+                    self._send_json({"ok": True, "name": clean, "sizeMB": size_mb})
+                    return
+
+            if path == "/api/antigravity/status" and method == "GET":
+                force_ref = (query.get("refresh") or [""])[0] == "1"
+                ag = get_antigravity_backend_status(force_refresh=force_ref)
+                self._send_json(
+                    {
+                        "available": ag["available"],
+                        "mode": ag["mode"],
+                        "signedIn": ag["signedIn"],
+                    }
+                )
+                return
+
+            if path == "/api/antigravity/start" and method == "POST":
+                ag = get_antigravity_backend_status()
+                if not ag["available"]:
+                    err_msg = (
+                        "Antigravity CLI is installed but not signed in. Please run 'agy login' or the setup script to sign in."
+                        if ag["mode"] == "agy_cli_unauthenticated"
+                        else "Antigravity service is unavailable. Please install Antigravity CLI (agy) or start from inside Antigravity."
+                    )
+                    self._send_json({"ok": False, "error": err_msg}, 503)
+                    return
+
+                read_tool = "view_file" if ag["mode"] == "agy_cli" else "read_file"
+                job_req = json.loads(self._read_body().decode("utf-8", errors="replace") or "{}")
+                task_type = str(job_req.get("taskType") or "ask")
+                ag_model = str(job_req.get("model") or "flash").strip()
+                if not ag_model or len(ag_model) > 80 or not re.match(r"^[a-zA-Z0-9_\-\.\(\) ]+$", ag_model):
+                    ag_model = "flash"
+
+                job_uid = uuid.uuid4().hex[:12]
+                prompt_text, conv_title, temp_dir, question_text, err_pair = build_antigravity_prompt(
+                    task_type, job_req, read_tool, job_uid
+                )
+                if err_pair:
+                    self._send_json({"ok": False, "error": err_pair[0]}, err_pair[1])
+                    return
+
+                if ag["mode"] == "conversation_service":
+                    create_payload = {
+                        "title": conv_title,
+                        "model": ag_model,
+                        "tags": ["ai-reading-companion"],
+                        "prompt": [{"text": prompt_text}],
+                    }
+                    proj_id = os.environ.get("ANTIGRAVITY_PROJECT_ID")
+                    if proj_id:
+                        create_payload["projectId"] = proj_id
+                    create_res = invoke_antigravity_service("CreateConversation", create_payload)
+                    conv_obj = create_res.get("conversation", create_res)
+                    conv_id = str(conv_obj.get("id") or "")
+                    if not conv_id:
+                        if temp_dir and temp_dir.exists():
+                            shutil.rmtree(temp_dir, ignore_errors=True)
+                        self._send_json({"ok": False, "error": "CreateConversation did not return an id"}, 500)
+                        return
+                    with STATE_LOCK:
+                        ANTIGRAVITY_JOBS[conv_id] = {
+                            "backend": "conversation_service",
+                            "taskType": task_type,
+                            "tempDir": temp_dir,
+                            "startedAt": time.monotonic(),
+                            "sawRunning": False,
+                            "questionText": question_text,
+                        }
+                    self._send_json({"ok": True, "jobId": conv_id})
+                    return
+
+                # Standalone Antigravity CLI (agy) headless streaming backend
+                cli_model = resolve_agy_cli_model(ag_model)
+                job_dir = temp_dir or (TMP_JOBS_DIR / job_uid)
+                job_dir.mkdir(parents=True, exist_ok=True)
+                stdin_file = job_dir / "stdin.jsonl"
+                stdout_file = job_dir / "stdout.jsonl"
+                stderr_file = job_dir / "stderr.log"
+                ndjson_line = (
+                    json.dumps(
+                        {"event": "user", "message": {"content": prompt_text}},
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+                stdin_file.write_text(ndjson_line, encoding="utf-8")
+
+                fin = open(stdin_file, "rb")
+                fout = open(stdout_file, "wb")
+                ferr = open(stderr_file, "wb")
+                try:
+                    proc = subprocess.Popen(
+                        [
+                            ag["agyPath"],
+                            "--input-format",
+                            "stream-json",
+                            "--output-format",
+                            "stream-json",
+                            "--model",
+                            cli_model,
+                            "--disable-slash-commands",
+                            "--print-timeout",
+                            "180s",
+                        ],
+                        cwd=str(ROOT_DIR),
+                        stdin=fin,
+                        stdout=fout,
+                        stderr=ferr,
+                    )
+                finally:
+                    fin.close()
+                    fout.close()
+                    ferr.close()
+
+                with STATE_LOCK:
+                    ANTIGRAVITY_JOBS[job_uid] = {
+                        "backend": "agy_cli",
+                        "process": proc,
+                        "stdoutFile": stdout_file,
+                        "stderrFile": stderr_file,
+                        "taskType": task_type,
+                        "tempDir": job_dir,
+                        "startedAt": time.monotonic(),
+                        "questionText": question_text,
+                    }
+                self._send_json({"ok": True, "jobId": job_uid})
+                return
+
+            m = re.match(r"^/api/antigravity/poll/([^/]+)$", path)
+            if m and method == "GET":
+                job_id = urllib.parse.unquote(m.group(1))
+                with STATE_LOCK:
+                    job = ANTIGRAVITY_JOBS.get(job_id) or {
+                        "backend": "conversation_service",
+                        "taskType": "ask",
+                        "tempDir": None,
+                        "startedAt": time.monotonic(),
+                        "sawRunning": False,
+                        "questionText": "",
+                    }
+
+                reply = ""
+                cli_error = ""
+
+                if job["backend"] == "agy_cli":
+                    proc = job["process"]
+                    elapsed = time.monotonic() - job["startedAt"]
+                    if proc.poll() is None:
+                        if elapsed > 190:
+                            try:
+                                proc.kill()
+                            except Exception:
+                                pass
+                            if job["tempDir"] and Path(job["tempDir"]).exists():
+                                shutil.rmtree(job["tempDir"], ignore_errors=True)
+                            with STATE_LOCK:
+                                ANTIGRAVITY_JOBS.pop(job_id, None)
+                            self._send_json({"done": True, "ok": False, "error": "Antigravity CLI timed out"})
+                            return
+                        self._send_json({"done": False, "state": "RUN_STATE_RUNNING"})
+                        return
+
+                    result_status = ""
+                    stdout_f = Path(job["stdoutFile"])
+                    if stdout_f.is_file():
+                        for line in reversed(stdout_f.read_text(encoding="utf-8", errors="replace").splitlines()):
+                            if not line.strip():
+                                continue
+                            try:
+                                ev = json.loads(line)
+                                if ev.get("event") == "result":
+                                    ro = ev.get("result") or {}
+                                    result_status = str(ro.get("status") or "")
+                                    reply = str(ro.get("response") or "")
+                                    cli_error = str(ro.get("error") or "")
+                                    break
+                            except Exception:
+                                continue
+
+                    stderr_f = Path(job["stderrFile"])
+                    if not cli_error and stderr_f.is_file():
+                        err_raw = stderr_f.read_text(encoding="utf-8", errors="replace").strip()
+                        if err_raw:
+                            cli_error = err_raw[:400]
+
+                    if job["tempDir"] and Path(job["tempDir"]).exists():
+                        shutil.rmtree(job["tempDir"], ignore_errors=True)
+                    with STATE_LOCK:
+                        ANTIGRAVITY_JOBS.pop(job_id, None)
+
+                    if result_status != "SUCCESS" and not reply.strip():
+                        msg = (
+                            f"Antigravity CLI failed: {cli_error}"
+                            if cli_error
+                            else f"Antigravity CLI returned status '{result_status}' with empty response"
+                        )
+                        self._send_json({"done": True, "ok": False, "error": msg})
+                        return
+                else:
+                    conv_res = invoke_antigravity_service("GetConversation", {"conversationId": job_id})
+                    conv_obj = conv_res.get("conversation", conv_res)
+                    state_obj = conv_obj.get("state") or {}
+                    run_state = str(state_obj.get("runState") or "RUN_STATE_IDLE")
+                    if run_state == "RUN_STATE_RUNNING":
+                        job["sawRunning"] = True
+                    reply = get_antigravity_reply_text(job_id)
+                    elapsed = time.monotonic() - job["startedAt"]
+                    is_done = (run_state == "RUN_STATE_IDLE") and (
+                        bool(reply.strip())
+                        or (job["sawRunning"] and elapsed > 2)
+                        or (elapsed > 25)
+                    )
+                    if not is_done:
+                        self._send_json({"done": False, "state": run_state})
+                        return
+                    try:
+                        invoke_antigravity_service(
+                            "UpdateConversation",
+                            {"conversationId": job_id, "annotations": {"archived": True}},
+                        )
+                    except Exception:
+                        pass
+                    if job["tempDir"] and Path(job["tempDir"]).exists():
+                        shutil.rmtree(job["tempDir"], ignore_errors=True)
+                    with STATE_LOCK:
+                        ANTIGRAVITY_JOBS.pop(job_id, None)
+
+                clean_json = extract_json_payload(reply)
+                if clean_json:
+                    self._send_json('{"done":true,"ok":true,"result":' + clean_json + "}")
+                elif job["taskType"] in ("ask", "ask_voice") and reply.strip():
+                    plain = re.sub(r"\s+", " ", re.sub(r"[#*`>\-_~]", "", reply)).strip()[:180]
+                    wrapped = {
+                        "user_question_transcript": job["questionText"] or "（提问）",
+                        "answer_markdown": reply,
+                        "spoken_reply": plain,
+                        "key_takeaway": None,
+                    }
+                    self._send_json({"done": True, "ok": True, "result": wrapped})
+                else:
+                    self._send_json({"done": True, "ok": False, "error": "Antigravity returned no valid parsed result"})
+                return
+
+            if path == "/api/gemini-proxy" and method == "POST":
+                proxy_obj = json.loads(self._read_body().decode("utf-8", errors="replace") or "{}")
+                target_url = str(proxy_obj.get("url") or "")
+                up_method = str(proxy_obj.get("method") or "POST").upper()
+                up_body = str(proxy_obj.get("body") or "")
+
+                parsed_target = urllib.parse.urlsplit(target_url)
+                if parsed_target.scheme != "https":
+                    self._send_json({"error": {"message": "Proxy only allows HTTPS Gemini endpoints"}}, 400)
+                    return
+
+                data_bytes = up_body.encode("utf-8") if up_method in ("POST", "PUT") else None
+                headers = {"Content-Type": "application/json; charset=utf-8"} if data_bytes is not None else {}
+                req = urllib.request.Request(target_url, data=data_bytes, method=up_method, headers=headers)
+                try:
+                    with urllib.request.urlopen(req, timeout=120) as up_res:
+                        self._send_bytes(up_res.read(), "application/json; charset=utf-8", up_res.status)
+                except urllib.error.HTTPError as exc:
+                    self._send_bytes(exc.read(), "application/json; charset=utf-8", exc.code)
+                except Exception as exc:
+                    self._send_json(
+                        {"error": {"message": f"Network error reaching Gemini API: {exc}"}}, 502
+                    )
+                return
+
+            if path == "/api/local-tts" and method == "POST":
+                tts_obj = json.loads(self._read_body().decode("utf-8", errors="replace") or "{}")
+                speak_text = str(tts_obj.get("text") or "")
+                prefer_zh = bool(tts_obj.get("preferChinese"))
+                target_lang = str(tts_obj.get("lang") or "").strip() or ("zh-CN" if prefer_zh else "en-GB")
+                wav_bytes = synthesize_local_tts_wav(speak_text, target_lang)
+                self._send_bytes(wav_bytes, "audio/wav", 200)
+                return
+
+            if path == "/api/vocab":
+                if method == "GET":
+                    txt = VOCAB_FILE.read_text(encoding="utf-8") if VOCAB_FILE.is_file() else "[]"
+                    self._send_json(txt)
+                    return
+                if method in ("POST", "PUT"):
+                    body_txt = self._read_body().decode("utf-8", errors="replace").strip()
+                    if not body_txt.startswith("["):
+                        self._send_json({"error": "Expected JSON array"}, 400)
+                        return
+                    VOCAB_FILE.write_text(body_txt, encoding="utf-8")
+                    self._send_json({"ok": True})
+                    return
+
+            # Static file serving from public/
+            rel = "index.html" if path in ("", "/") else path.lstrip("/")
+            candidate = (PUBLIC_DIR / rel).resolve()
+            if not is_within(PUBLIC_DIR, candidate):
+                self._send_json({"error": "Forbidden"}, 403)
+                return
+            if candidate.is_file():
+                self._send_bytes(candidate.read_bytes(), mime_type_for(candidate), 200)
+            else:
+                self._send_json({"error": "Not found"}, 404)
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, 500)
+
+
+def watchdog_loop():
+    """Shut down the server cleanly after all Reader browser tabs close."""
+    global EMPTY_SINCE_MONO
+    while True:
+        time.sleep(1.0)
+        if not AUTO_SHUTDOWN or HTTP_SERVER is None:
+            continue
+        now = time.monotonic()
+        should_exit = False
+        with STATE_LOCK:
+            # Prune stale clients after 150s (safe for Chromium 60s background-tab throttling)
+            stale = [cid for cid, ts in ACTIVE_CLIENTS.items() if (now - ts) > 150.0]
+            for cid in stale:
+                ACTIVE_CLIENTS.pop(cid, None)
+
+            if ANTIGRAVITY_JOBS:
+                EMPTY_SINCE_MONO = None
+                continue
+
+            if SAW_ANY_CLIENT:
+                if not ACTIVE_CLIENTS:
+                    if EMPTY_SINCE_MONO is None:
+                        EMPTY_SINCE_MONO = now
+                    elif (now - EMPTY_SINCE_MONO) >= IDLE_GRACE_SECONDS:
+                        should_exit = True
+                else:
+                    EMPTY_SINCE_MONO = None
+            elif (now - STARTUP_MONO) >= 60.0:
+                should_exit = True
+
+        if should_exit:
+            print("No active Reader clients remaining. Shutting down automatically...", flush=True)
+            HTTP_SERVER.shutdown()
+            return
+
+
+def cleanup_resources():
+    with STATE_LOCK:
+        for job in list(ANTIGRAVITY_JOBS.values()):
+            proc = job.get("process")
+            if proc and proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            td = job.get("tempDir")
+            if td and Path(td).exists():
+                shutil.rmtree(td, ignore_errors=True)
+        ANTIGRAVITY_JOBS.clear()
+    if PID_FILE.is_file():
+        try:
+            if PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                PID_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def main():
+    global AUTO_SHUTDOWN, IDLE_GRACE_SECONDS, SERVER_PORT, HTTP_SERVER
+    parser = argparse.ArgumentParser(description="AI Reading Companion macOS/POSIX Server")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open-browser", action="store_true")
+    parser.add_argument("--auto-shutdown", action="store_true")
+    parser.add_argument("--idle-grace-seconds", type=int, default=6)
+    args = parser.parse_args()
+
+    SERVER_PORT = args.port
+    AUTO_SHUTDOWN = args.auto_shutdown
+    IDLE_GRACE_SECONDS = args.idle_grace_seconds
+
+    init_system_proxy_env()
+    HTTP_SERVER = ReusableThreadingHTTPServer(("127.0.0.1", SERVER_PORT), ReaderRequestHandler)
+    PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+
+    def _sig_handler(_signum, _frame):
+        threading.Thread(target=HTTP_SERVER.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _sig_handler)
+    signal.signal(signal.SIGINT, _sig_handler)
+
+    if AUTO_SHUTDOWN:
+        threading.Thread(target=watchdog_loop, daemon=True).start()
+
+    url = f"http://localhost:{SERVER_PORT}/"
+    print("======================================================", flush=True)
+    print("  AI Reading Companion started!", flush=True)
+    print(f"  URL:      {url}", flush=True)
+    print(f"  PID:      {os.getpid()}", flush=True)
+    print(f"  AutoStop: {AUTO_SHUTDOWN}", flush=True)
+    print(f"  Data Dir: {DATA_DIR}", flush=True)
+    print("  Press Ctrl+C to stop the server.", flush=True)
+    print("======================================================", flush=True)
+
+    if args.open_browser:
+        open_preferred_browser(url)
+
+    try:
+        HTTP_SERVER.serve_forever()
+    finally:
+        HTTP_SERVER.server_close()
+        cleanup_resources()
+
+
+if __name__ == "__main__":
+    main()

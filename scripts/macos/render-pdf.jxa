@@ -1,0 +1,98 @@
+// Native macOS PDF-to-JPEG page renderer using Apple PDFKit and AppKit via JXA.
+// Zero external dependencies; invoked by server_mac.py via:
+//   osascript -l JavaScript scripts/macos/render-pdf.jxa <pdfPath> <outDir> <pagesCsv> [targetWidth]
+
+ObjC.import("Foundation");
+ObjC.import("AppKit");
+ObjC.import("PDFKit");
+
+function run(argv) {
+  if (!argv || argv.length < 2) {
+    throw new Error("Usage: render-pdf.jxa <pdfPath> <outDir> [pagesCsv] [targetWidth]");
+  }
+  var pdfPath = String(argv[0]);
+  var outDir = String(argv[1]);
+  var pagesCsv = argv.length > 2 ? String(argv[2] || "").trim() : "";
+  var targetWidth = argv.length > 3 ? parseInt(String(argv[3]), 10) || 1450 : 1450;
+
+  var url = $.NSURL.fileURLWithPath(pdfPath);
+  var doc = $.PDFDocument.alloc.initWithURL(url);
+  if (!doc || doc.isNil()) {
+    throw new Error("Failed to open PDF document: " + pdfPath);
+  }
+
+  var total = Number(doc.pageCount);
+  var pages = [];
+  if (!pagesCsv) {
+    if (total <= 1) {
+      pages = [1];
+    } else {
+      for (var p = 2; p <= Math.min(5, total); p++) {
+        pages.push(p);
+      }
+    }
+  } else {
+    var parts = pagesCsv.split(",");
+    for (var k = 0; k < parts.length; k++) {
+      var n = parseInt(parts[k].trim(), 10);
+      if (!isNaN(n) && n >= 1 && n <= total) {
+        pages.push(n);
+      }
+    }
+    if (pages.length === 0 && total >= 1) {
+      pages = [1];
+    }
+  }
+
+  var fm = $.NSFileManager.defaultManager;
+  fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(outDir, true, $(), $());
+
+  var compositingOp =
+    typeof $.NSCompositingOperationSourceOver !== "undefined"
+      ? $.NSCompositingOperationSourceOver
+      : $.NSCompositeSourceOver;
+  var jpegType =
+    typeof $.NSBitmapImageFileTypeJPEG !== "undefined"
+      ? $.NSBitmapImageFileTypeJPEG
+      : $.NSJPEGFileType;
+
+  var rendered = [];
+  for (var i = 0; i < pages.length; i++) {
+    var pNum = pages[i];
+    var page = doc.pageAtIndex(pNum - 1);
+    if (!page || page.isNil()) continue;
+
+    var bounds = page.boundsForBox($.kPDFDisplayBoxMediaBox);
+    var bw = Number(bounds.size.width) || 612;
+    var bh = Number(bounds.size.height) || 792;
+    var scale = targetWidth / bw;
+    var outW = Math.max(1, Math.round(bw * scale));
+    var outH = Math.max(1, Math.round(bh * scale));
+
+    var thumb = page.thumbnailOfSizeForBox($.NSMakeSize(outW, outH), $.kPDFDisplayBoxMediaBox);
+    // Composite onto solid white background so transparent PDF pages never render black in JPEG
+    var canvas = $.NSImage.alloc.initWithSize($.NSMakeSize(outW, outH));
+    canvas.lockFocus;
+    $.NSColor.whiteColor.setFill;
+    $.NSRectFill($.NSMakeRect(0, 0, outW, outH));
+    thumb.drawInRectFromRectOperationFraction(
+      $.NSMakeRect(0, 0, outW, outH),
+      $.NSZeroRect,
+      compositingOp,
+      1.0
+    );
+    canvas.unlockFocus;
+
+    var tiff = canvas.TIFFRepresentation;
+    var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+    var props = $.NSDictionary.dictionaryWithObjectForKey($(0.88), $.NSImageCompressionFactor);
+    var jpegData = rep.representationUsingTypeProperties(jpegType, props);
+
+    var pad = (pNum < 10 ? "0" : "") + pNum;
+    var outPath = outDir + "/page_" + pad + ".jpg";
+    jpegData.writeToFileAtomically(outPath, true);
+    rendered.push(outPath);
+  }
+
+  return JSON.stringify(rendered);
+}
