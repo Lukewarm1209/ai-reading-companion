@@ -13,7 +13,7 @@ function run(argv) {
   var pdfPath = String(argv[0]);
   var outDir = String(argv[1]);
   var pagesCsv = argv.length > 2 ? String(argv[2] || "").trim() : "";
-  var targetWidth = argv.length > 3 ? parseInt(String(argv[3]), 10) || 1450 : 1450;
+  var targetWidth = argv.length > 3 ? parseInt(String(argv[3]), 10) || 1100 : 1100;
 
   var url = $.NSURL.fileURLWithPath(pdfPath);
   var doc = $.PDFDocument.alloc.initWithURL(url);

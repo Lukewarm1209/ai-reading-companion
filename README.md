@@ -51,8 +51,9 @@ A zero-dependency, locally hosted **multilingual AI reading companion** for maga
 
 2. **Side-by-Side Original PDF Split-Screen Companion & 4-Channel Importer**
    - **Docked Split-Screen PDF Drawer**: Dock the original PDF page beside your bilingual prose (or expand it to a full-size modal) with page navigation and zoom controls so charts, maps, and tables stay in view while you listen and ask questions.
-   - **PDF Visual Reconstruction**: Drag and drop any PDF onto the window; pages are archived locally in `pdfs/`, batch-parsed in reading order, rated `1-5 stars` for difficulty, deduplicated, and streamed live into the Bookshelf in the background.
-   - **Web URL & EPUB Chapter Importers**: Strip ads/navigation from public web articles (`POST /api/fetch-url`) or unpack `.epub` spine chapters (`POST /api/parse-epub`) for selective batch parsing.
+   - **Hybrid Fast PDF Parsing & Auto-Vision Fallback**: Drag and drop any PDF onto the window; digital PDFs extract multi-column reading-order text directly in the browser and parse across **3 concurrent pre-warmed AI worker lanes** (skipping blank/ad pages automatically), while scanned or image-heavy pages seamlessly fall back to visual OCR reconstruction.
+   - **Web URL & Concurrent EPUB Chapter Importers**: Strip ads/navigation from public web articles (`POST /api/fetch-url`) or unpack `.epub` spine chapters (`POST /api/parse-epub`) for parallel batch parsing.
+   - **Fast Cold Boot & Lazy Asset Loading**: Uses a cached lightweight bookshelf index (`GET /api/articles?summary=1`), on-demand full article hydration, ETag/`304` revalidation, lazy-loaded PDF vendor libraries, and a pre-warmed persistent `agy` stream-json worker pool for snappy launches and lookups.
 
 3. **Anti-Crutch Blur-to-Peek Mask, Warm Sepia Typography Studio & Full Keyboard / Media Controls**
    - **Blur-to-Peek Translation Mask**: Blur Chinese translations behind frosted glass so your brain processes the original language first; hover any paragraph, click it, or hold `Alt` to peek instantaneously.

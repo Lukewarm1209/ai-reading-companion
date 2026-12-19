@@ -29,9 +29,11 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SERVER_SCRIPT="$ROOT_DIR/server_mac.py"
 DATA_DIR="$ROOT_DIR/data"
 PID_FILE="$DATA_DIR/server.pid"
+AUTH_CACHE_FILE="$DATA_DIR/agy_auth_cache.json"
 LOG_FILE="$DATA_DIR/server.log"
 ERR_LOG_FILE="$DATA_DIR/server.err.log"
 BASE_URL="http://localhost:$PORT"
+FAST_API_URL="http://127.0.0.1:$PORT"
 
 mkdir -p "$DATA_DIR"
 
@@ -90,14 +92,55 @@ find_agy_bin() {
   return 1
 }
 
+is_agy_cached_signed_in() {
+  local agy_bin="$1"
+  [[ -f "$AUTH_CACHE_FILE" ]] || return 1
+  local py3
+  py3="$(find_python3 || true)"
+  [[ -n "$py3" ]] || return 1
+  "$py3" - "$AUTH_CACHE_FILE" "$agy_bin" <<'PY' >/dev/null 2>&1
+import json, sys, datetime
+path, agy = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as f:
+    obj = json.load(f)
+if obj.get("agyPath") != agy or obj.get("signedIn") is not True:
+    sys.exit(1)
+ts = str(obj.get("checkedAtUtc") or "").replace("Z", "+00:00")
+dt = datetime.datetime.fromisoformat(ts)
+age = (datetime.datetime.now(datetime.timezone.utc) - dt.astimezone(datetime.timezone.utc)).total_seconds()
+sys.exit(0 if age < 86400 else 1)
+PY
+}
+
+write_agy_auth_cache() {
+  local agy_bin="$1"
+  local signed_flag="$2"
+  local py3
+  py3="$(find_python3 || true)"
+  [[ -n "$py3" ]] || return 0
+  "$py3" - "$AUTH_CACHE_FILE" "$agy_bin" "$signed_flag" <<'PY' >/dev/null 2>&1 || true
+import json, sys, datetime
+path, agy, flag = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+obj = {"agyPath": agy, "signedIn": flag, "checkedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(obj, f)
+PY
+}
+
 is_agy_signed_in() {
   local agy_bin="$1"
   local out
   out="$("$agy_bin" login --status 2>/dev/null || true)"
   if [[ "$out" == *"Signed in"* ]]; then
+    write_agy_auth_cache "$agy_bin" "1"
     return 0
   fi
-  "$agy_bin" login --status >/dev/null 2>&1
+  if "$agy_bin" login --status >/dev/null 2>&1; then
+    write_agy_auth_cache "$agy_bin" "1"
+    return 0
+  fi
+  write_agy_auth_cache "$agy_bin" "0"
+  return 1
 }
 
 install_agy_cli() {
@@ -137,7 +180,7 @@ ensure_antigravity_cli() {
 }
 
 get_health_json() {
-  curl -fsS --noproxy '*' --max-time 2 "$BASE_URL/api/health" 2>/dev/null || true
+  curl -fsS --noproxy '*' --connect-timeout 0.5 --max-time 1.5 "$FAST_API_URL/api/health" 2>/dev/null || true
 }
 
 is_server_running() {
@@ -182,16 +225,18 @@ start_reader_service() {
   if [[ "$enable_autostop" == "1" ]]; then
     args+=("--auto-shutdown")
   fi
+  if [[ "$NO_BROWSER" != "1" ]]; then
+    args+=("--open-browser")
+  fi
 
   echo "Starting AI Reading Companion server on $BASE_URL ..."
   nohup "$py3" "${args[@]}" >"$LOG_FILE" 2>"$ERR_LOG_FILE" </dev/null &
 
   local i
-  for i in $(seq 1 40); do
-    sleep 0.35
+  for i in $(seq 1 80); do
+    sleep 0.1
     if is_server_running; then
       echo "Reader started at $BASE_URL/"
-      open_reader_browser
       return 0
     fi
   done
@@ -208,10 +253,10 @@ stop_reader_service() {
 
   if is_server_running; then
     echo "Stopping Reader server..."
-    curl -fsS --noproxy '*' --max-time 3 -X POST "$BASE_URL/api/shutdown" >/dev/null 2>&1 || true
+    curl -fsS --noproxy '*' --connect-timeout 0.5 --max-time 2 -X POST "$FAST_API_URL/api/shutdown" >/dev/null 2>&1 || true
     local i
-    for i in $(seq 1 12); do
-      sleep 0.25
+    for i in $(seq 1 20); do
+      sleep 0.1
       if ! is_server_running; then
         break
       fi
@@ -259,7 +304,7 @@ case "$ACTION" in
 
     if [[ -z "${ANTIGRAVITY_LS_ADDRESS:-}" || -z "${ANTIGRAVITY_CSRF_TOKEN:-}" ]]; then
       AGY_BIN="$(find_agy_bin || true)"
-      if [[ -z "$AGY_BIN" ]] || ! is_agy_signed_in "$AGY_BIN"; then
+      if [[ -z "$AGY_BIN" ]] || { ! is_agy_cached_signed_in "$AGY_BIN" && ! is_agy_signed_in "$AGY_BIN"; }; then
         if [[ "$NO_BROWSER" != "1" ]] && command -v osascript >/dev/null 2>&1; then
           # Open Terminal only for one-time Antigravity CLI installation or Google sign-in
           osascript -e "tell application \"Terminal\" to do script \"'$SCRIPT_DIR/manage-reader.sh' setup && '$SCRIPT_DIR/manage-reader.sh' launch\"" -e 'tell application "Terminal" to activate' >/dev/null 2>&1 || true

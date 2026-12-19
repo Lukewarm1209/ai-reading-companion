@@ -279,6 +279,7 @@
     globalPdfDropOverlay: document.getElementById("globalPdfDropOverlay"),
     importModal: document.getElementById("importModal"),
     chkAutoParseOnDrop: document.getElementById("chkAutoParseOnDrop"),
+    chkFastTextParse: document.getElementById("chkFastTextParse"),
     localPdfsBox: document.getElementById("localPdfsBox"),
     pdfDropZone: document.getElementById("pdfDropZone"),
     pdfFileInput: document.getElementById("pdfFileInput"),
@@ -493,16 +494,94 @@
     }
   }
 
+  // On-demand full-article hydration cache so initial bookshelf boot uses lightweight summary index
+  const inflightArticleLoads = new Map();
+  let fullSearchHydrationStarted = false;
+
+  async function ensureFullArticleLoaded(articleId) {
+    const idx = articles.findIndex((a) => a.id === articleId);
+    if (idx < 0) return null;
+    const art = articles[idx];
+    if (!art._isSummary && Array.isArray(art.paragraphs) && art.paragraphs.length > 0) {
+      return art;
+    }
+    if (inflightArticleLoads.has(articleId)) {
+      return inflightArticleLoads.get(articleId);
+    }
+    const p = fetch(`/api/articles/${encodeURIComponent(articleId)}`)
+      .then(async (res) => {
+        if (!res.ok) return art;
+        const full = await res.json();
+        if (full && typeof full === "object") {
+          delete art._isSummary;
+          Object.assign(art, full);
+          art._isSummary = false;
+          normalizeArticleRecord(art);
+        }
+        return art;
+      })
+      .catch(() => art)
+      .finally(() => {
+        inflightArticleLoads.delete(articleId);
+      });
+    inflightArticleLoads.set(articleId, p);
+    return p;
+  }
+
+  function hydrateFullSearchIndexInBackground() {
+    if (fullSearchHydrationStarted) return;
+    if (!articles.some((a) => a._isSummary)) {
+      fullSearchHydrationStarted = true;
+      return;
+    }
+    fullSearchHydrationStarted = true;
+    fetch("/api/articles")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((fullList) => {
+        if (!Array.isArray(fullList)) return;
+        const byId = new Map(fullList.map((item) => [item.id, item]));
+        let updatedAny = false;
+        for (const art of articles) {
+          if (art._isSummary && byId.has(art.id)) {
+            Object.assign(art, byId.get(art.id));
+            art._isSummary = false;
+            normalizeArticleRecord(art);
+            updatedAny = true;
+          }
+        }
+        if (updatedAny && shelfSearchQuery.trim().length > 0 && activeView === "shelf") {
+          renderArticleShelf();
+        }
+      })
+      .catch(() => {
+        fullSearchHydrationStarted = false;
+      });
+  }
+
   // Persistence Calls to local backend server
   async function saveArticleToDisk(article) {
+    if (!article || !article.id) return;
+    // Safety guard: never overwrite a full article file on disk with an unhydrated summary record
+    if (article._isSummary && (!Array.isArray(article.paragraphs) || article.paragraphs.length === 0)) {
+      console.warn("Blocked saving unhydrated summary article:", article.id);
+      return;
+    }
     try {
+      const payload = { ...article };
+      delete payload._isSummary;
+      delete payload._sentCount;
+      delete payload._wordCount;
+      delete payload._lengthLabel;
+      delete payload._noteCount;
+      delete payload.noteCount;
+      delete payload.vocabWords;
       await fetch(`/api/articles/${encodeURIComponent(article.id)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(article),
+        body: JSON.stringify(payload),
       });
     } catch (err) {
-      console.warn("保存文章到本地失败:", err);
+      console.warn("Failed to save article to disk:", err);
     }
   }
 
@@ -723,10 +802,21 @@
         : art.studyStatus === "done"
         ? 100
         : 0;
-    const stats = getArticleStats(art, art.lang);
-    art._sentCount = stats.sentCount;
-    art._wordCount = stats.wordCount;
-    art._lengthLabel = stats.lengthLabel;
+    if (art._isSummary && (!Array.isArray(art.paragraphs) || art.paragraphs.length === 0)) {
+      const langMeta = getLanguageMeta(art.lang);
+      const sCnt = Number(art._sentCount) || 0;
+      const wCnt = Number(art._wordCount) || 0;
+      art._sentCount = sCnt;
+      art._wordCount = wCnt;
+      art._lengthLabel = langMeta.isCjk ? `~${wCnt} 字` : `~${wCnt} 词`;
+      art._noteCount = Number(art.noteCount) || 0;
+    } else {
+      const stats = getArticleStats(art, art.lang);
+      art._sentCount = stats.sentCount;
+      art._wordCount = stats.wordCount;
+      art._lengthLabel = stats.lengthLabel;
+      art._noteCount = Math.floor((art.chatHistory?.length || 0) / 2);
+    }
     return art;
   }
 
@@ -744,7 +834,7 @@
 
   async function aiRateSingleArticle(articleId, triggerBtn = null) {
     if (!requireApiKeyOrOpenSettings()) return null;
-    const art = articles.find((a) => a.id === articleId);
+    const art = await ensureFullArticleLoaded(articleId);
     if (!art) return null;
     const origText = triggerBtn ? triggerBtn.textContent : "";
     if (triggerBtn) {
@@ -892,6 +982,7 @@
       return { matched: true, matchZone: "导读匹配" };
     }
     if (
+      (art.vocabWords || []).some((w) => String(w || "").toLowerCase().includes(qLower)) ||
       (art.vocabulary || []).some(
         (v) =>
           String(v.word || "").toLowerCase().includes(qLower) ||
@@ -948,7 +1039,7 @@
         continue;
       }
       if (shelfStatusFilter === "done" && art.studyStatus !== "done") continue;
-      if (shelfStatusFilter === "notes" && (!art.chatHistory || art.chatHistory.length === 0)) continue;
+      if (shelfStatusFilter === "notes" && !((art.chatHistory && art.chatHistory.length > 0) || (art._noteCount || 0) > 0)) continue;
 
       const m = matchArticleSearch(art, qLower);
       if (!m.matched) continue;
@@ -1089,12 +1180,12 @@
     function renderCardHtml(art) {
       const isCurrent = currentArticle && currentArticle.id === art.id;
       const isDone = art.studyStatus === "done";
-      const noteTurns = Math.floor((art.chatHistory?.length || 0) / 2);
+      const noteTurns = art._isSummary ? art._noteCount || 0 : Math.floor((art.chatHistory?.length || 0) / 2);
       const matchBadge = matchZones.get(art.id);
-      const tagList = [
-        ...(art.tags || []).slice(0, 3),
-        ...(art.vocabulary || []).slice(0, 2).map((v) => v.word),
-      ].filter(Boolean);
+      const vocabTagFallback = art._isSummary
+        ? (art.vocabWords || []).slice(0, 2)
+        : (art.vocabulary || []).slice(0, 2).map((v) => v.word);
+      const tagList = [...(art.tags || []).slice(0, 3), ...vocabTagFallback].filter(Boolean);
 
       const langMeta = getLanguageMeta(art.lang);
       const diffMeta = getDifficultyMeta(art.difficulty);
@@ -1224,7 +1315,7 @@
     el.shelfCardsContainer.querySelectorAll("[data-toggle-done]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-toggle-done");
-        const art = articles.find((a) => a.id === id);
+        const art = await ensureFullArticleLoaded(id);
         if (!art) return;
         art.studyStatus = art.studyStatus === "done" ? "unread" : "done";
         await saveArticleToDisk(art);
@@ -1776,14 +1867,27 @@
     }
   }
 
-  function selectArticle(articleId, switchToReader = false) {
+  async function selectArticle(articleId, switchToReader = false) {
     stopAllPlayback();
     hideVocabHitPopover();
     hideQuickWordPopover();
-    const found = articles.find((a) => a.id === articleId) || articles[0];
+    let found = articles.find((a) => a.id === articleId) || articles[0];
     if (!found) return;
+    if (switchToReader && found._isSummary) {
+      found = (await ensureFullArticleLoaded(found.id)) || found;
+    }
     normalizeArticleRecord(found);
     currentArticle = found;
+
+    if (el.navReaderTitle) {
+      el.navReaderTitle.textContent = currentArticle.title;
+    }
+    if (!switchToReader && currentArticle._isSummary) {
+      // Lightweight pre-selection on initial shelf boot: skip rendering hidden reader DOM until user enters Reader
+      if (activeView === "shelf") renderArticleShelf();
+      return;
+    }
+
     flatSentences = buildFlatSentences(currentArticle);
     const restoredIdx = Math.max(
       0,
@@ -1792,9 +1896,6 @@
     currentSentenceIdx = restoredIdx;
     clearSelectedPhrase();
 
-    if (el.navReaderTitle) {
-      el.navReaderTitle.textContent = currentArticle.title;
-    }
     updateReaderDoneButton();
     updatePdfOriginButtonVisibility();
     populateBrowserVoicePicker();
@@ -2342,7 +2443,7 @@
     const rate = parseFloat(el.selectSpeed.value) || 1.0;
     lastSentenceStartMs = Date.now();
 
-    const handleArticleEndOrNextQueue = () => {
+    const handleArticleEndOrNextQueue = async () => {
       if (playlistQueue.length > 0 && playlistQueue[0] === currentArticle.id) {
         playlistQueue.shift();
       }
@@ -2351,7 +2452,7 @@
         const nextArtId = playlistQueue.shift();
         updatePlaylistQueueUI();
         if (articles.some((a) => a.id === nextArtId) && nextArtId !== currentArticle.id) {
-          selectArticle(nextArtId, true);
+          await selectArticle(nextArtId, true);
           showToast(`📻 连播下一篇：《${currentArticle.title}》`);
           playSentenceAt(0, true);
           return;
@@ -3415,10 +3516,13 @@
         el.pageRangeInput.value = `${suggestedStart}-${suggestedEnd}`;
         thumbStartPage = 1;
       }
-      await renderThumbnailGrid();
 
       if (shouldAuto) {
+        // Render preview thumbnails asynchronously so auto-parsing starts immediately without blocking
+        renderThumbnailGrid().catch(() => {});
         await runPdfParsing({ fullBook: true, isAutoTriggered: true });
+      } else {
+        await renderThumbnailGrid();
       }
     } catch (err) {
       showToast("加载 PDF 失败: " + err.message);
@@ -3476,7 +3580,7 @@
       return;
     }
 
-    if (options.fullBook) {
+    if (options.fullBook && !options.isAutoTriggered) {
       el.pageRangeInput.value = `1-${loadedPdfInfo.numPages}`;
       renderThumbnailGrid().catch(() => {});
     }
@@ -3488,9 +3592,21 @@
     }
 
     const usingAg = window.GeminiService.isUsingAntigravity();
-    const batchSize = usingAg ? 2 : 3;
+    const fastMode = !el.chkFastTextParse || el.chkFastTextParse.checked;
+    const isDigitalPdf = fastMode ? await window.PdfHelper.probeDocumentIsDigital(pages) : false;
+    const batchSize = isDigitalPdf ? (usingAg ? 3 : 4) : usingAg ? 2 : 3;
+    const concurrency = isDigitalPdf ? 3 : 2;
     const batches = window.PdfHelper.chunkArray(pages, batchSize);
     const fileLabel = loadedPdfInfo.fileName;
+    const parseStartMs = Date.now();
+
+    if (usingAg) {
+      window.GeminiService.warmAntigravityWorkers({
+        taskType: isDigitalPdf ? "parse_pdf_text" : "parse_pdf",
+        count: Math.min(concurrency, batches.length),
+        fastParse: fastMode,
+      });
+    }
 
     isPdfParsingActive = true;
     pdfParseCancelRequested = false;
@@ -3502,113 +3618,164 @@
       el.parseBatchLog.classList.add("hidden");
     }
 
+    const modeHint = isDigitalPdf
+      ? `⚡ 文字层极速直解 · ${Math.min(concurrency, batches.length)} 路并发`
+      : `🖼️ 视觉多栏识别 · ${Math.min(concurrency, batches.length)} 路并发`;
     setAutoImportProgress({
       active: true,
-      text: `正在自动解析《${fileLabel}》（共 ${pages.length} 页 · ${batches.length} 批）…`,
+      text: `正在解析《${fileLabel}》（共 ${pages.length} 页 · ${batches.length} 批 · ${modeHint}）…`,
       pct: 5,
     });
-    appendParseLog(`🚀 开始解析《${fileLabel}》：共 ${pages.length} 页，分 ${batches.length} 批，文章会实时写入书架`);
+    appendParseLog(`🚀 开始解析《${fileLabel}》：共 ${pages.length} 页，分 ${batches.length} 批（${modeHint}）`);
 
     const newlyCreatedArticles = [];
     let skippedDuplicates = 0;
+    let skippedEmptyBatches = 0;
     let failedBatches = 0;
+    let completedBatches = 0;
 
     try {
       let cachedPdfBase64 = "";
-      if (usingAg && !loadedLocalPdfName && loadedPdfFileRef) {
-        cachedPdfBase64 = await fileToBase64(loadedPdfFileRef);
-      }
-
-      for (let i = 0; i < batches.length; i++) {
-        if (pdfParseCancelRequested) {
-          appendParseLog("⏹ 已按你的要求停止剩余批次（此前解析的文章均已保存到书架）");
-          break;
+      const ensurePdfBase64Once = async () => {
+        if (!cachedPdfBase64 && !loadedLocalPdfName && loadedPdfFileRef) {
+          cachedPdfBase64 = await fileToBase64(loadedPdfFileRef);
         }
+        return cachedPdfBase64;
+      };
 
-        const batchPages = batches[i];
-        const label =
-          batchPages.length === 1
-            ? `p.${batchPages[0]}`
-            : `pp.${batchPages[0]}-${batchPages[batchPages.length - 1]}`;
-        const statusMsg = `${fileLabel} · ${label}（批次 ${i + 1}/${batches.length} · 已入架 ${newlyCreatedArticles.length} 篇）`;
-        setAutoImportProgress({
-          active: true,
-          text: usingAg ? `Antigravity 解析中：${statusMsg}` : `Gemini 解析中：${statusMsg}`,
-          pct: Math.round(((i + 0.3) / batches.length) * 100),
-        });
+      let nextBatchIdx = 0;
+      const runBatchWorker = async () => {
+        while (true) {
+          if (pdfParseCancelRequested) break;
+          const bIdx = nextBatchIdx++;
+          if (bIdx >= batches.length) break;
 
-        let extractedArticles = [];
-        try {
-          if (usingAg) {
-            extractedArticles = await window.GeminiService.parsePdfViaAntigravity({
-              pdfName: loadedLocalPdfName,
-              pdfBase64: cachedPdfBase64,
-              pages: batchPages,
-              pageRangeLabel: label,
-            });
-          } else {
-            const inlineParts = await window.PdfHelper.extractPagesAsInlineParts(batchPages);
-            extractedArticles = await window.GeminiService.parseEconomistPages(inlineParts, label);
-          }
-        } catch (batchErr) {
-          failedBatches++;
-          appendParseLog(`⚠️ [${label}] 本批跳过：${batchErr.message}`);
-          continue;
-        }
+          const batchPages = batches[bIdx];
+          const label =
+            batchPages.length === 1
+              ? `p.${batchPages[0]}`
+              : `pp.${batchPages[0]}-${batchPages[batchPages.length - 1]}`;
 
-        let batchAdded = 0;
-        for (const art of extractedArticles || []) {
-          if (!art || !Array.isArray(art.paragraphs) || art.paragraphs.length === 0) continue;
-          const artTitle = art.title || `Untitled (${label})`;
-          if (isDuplicateParsedArticle(fileLabel, artTitle)) {
-            skippedDuplicates++;
-            appendParseLog(`↷ [${label}] 已存在同名文章，自动跳过：《${artTitle}》`);
+          let extractedArticles = [];
+          let usedTextLayer = false;
+          try {
+            if (fastMode) {
+              const layout = await window.PdfHelper.extractPagesTextLayout(batchPages);
+              if (isDigitalPdf && layout.totalChars < 90) {
+                skippedEmptyBatches++;
+                completedBatches++;
+                appendParseLog(`· [${label}] 自动跳过纯图/广告页（仅 ${layout.totalChars} 字）`);
+                setAutoImportProgress({
+                  active: true,
+                  text: `${fileLabel} · 完成 ${completedBatches}/${batches.length} 批（已入架 ${newlyCreatedArticles.length} 篇）`,
+                  pct: Math.round((completedBatches / batches.length) * 100),
+                });
+                continue;
+              }
+              if (layout.hasTextLayer) {
+                usedTextLayer = true;
+                if (usingAg) {
+                  extractedArticles = await window.GeminiService.parsePdfTextViaAntigravity({
+                    pagesText: layout.combinedText,
+                    pageRangeLabel: label,
+                    fastParse: fastMode,
+                  });
+                } else {
+                  extractedArticles = await window.GeminiService.parseEconomistPagesText(
+                    layout.combinedText,
+                    label
+                  );
+                }
+              }
+            }
+
+            if (!usedTextLayer) {
+              if (fastMode) {
+                appendParseLog(`🖼️ [${label}] 检测为扫描版/图表页，自动切换视觉识别…`);
+              }
+              if (usingAg) {
+                const b64 = await ensurePdfBase64Once();
+                extractedArticles = await window.GeminiService.parsePdfViaAntigravity({
+                  pdfName: loadedLocalPdfName,
+                  pdfBase64: b64,
+                  pages: batchPages,
+                  pageRangeLabel: label,
+                  fastParse: fastMode,
+                });
+              } else {
+                const inlineParts = await window.PdfHelper.extractPagesAsInlineParts(batchPages);
+                extractedArticles = await window.GeminiService.parseEconomistPages(inlineParts, label);
+              }
+            }
+          } catch (batchErr) {
+            failedBatches++;
+            completedBatches++;
+            appendParseLog(`⚠️ [${label}] 本批跳过：${batchErr.message}`);
             continue;
           }
-          const record = {
-            id: "doc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
-            sourceFile: fileLabel,
-            pageRange: label,
-            pageNumber: batchPages[0],
-            createdAt: new Date().toISOString(),
-            lang: art.lang || "",
-            category: art.category || "",
-            section: art.section || "Article",
-            title: artTitle,
-            subtitle: art.subtitle || "",
-            summary_zh: art.summary_zh || "",
-            difficulty: normalizeDifficulty(art.difficulty),
-            difficulty_reason: String(art.difficulty_reason || "").trim(),
-            tags: Array.isArray(art.tags) ? art.tags : [],
-            paragraphs: art.paragraphs,
-            vocabulary: art.vocabulary || [],
-            chatHistory: [],
-          };
-          normalizeArticleRecord(record);
-          await saveArticleToDisk(record);
-          articles.unshift(record);
-          newlyCreatedArticles.push(record);
-          batchAdded++;
-          const diffInfo = getDifficultyMeta(record.difficulty);
-          appendParseLog(
-            `✅ [${label}] 已入架：《${record.title}》 (${record.category} · ${getLanguageMeta(record.lang).shortLabel}${
-              diffInfo.level ? " · " + diffInfo.shortLabel : ""
-            })`
-          );
-        }
 
-        if (batchAdded === 0) {
-          appendParseLog(`· [${label}] 无新增正文（可能为封面/目录/广告页）`);
-        } else {
-          // Live incremental bookshelf update after every batch
-          renderArticleShelf();
-        }
+          let batchAdded = 0;
+          for (const art of extractedArticles || []) {
+            if (!art || !Array.isArray(art.paragraphs) || art.paragraphs.length === 0) continue;
+            const artTitle = art.title || `Untitled (${label})`;
+            if (isDuplicateParsedArticle(fileLabel, artTitle)) {
+              skippedDuplicates++;
+              appendParseLog(`↷ [${label}] 已存在同名文章，自动跳过：《${artTitle}》`);
+              continue;
+            }
+            const record = {
+              id: "doc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+              sourceFile: fileLabel,
+              pageRange: label,
+              pageNumber: batchPages[0],
+              createdAt: new Date().toISOString(),
+              lang: art.lang || "",
+              category: art.category || "",
+              section: art.section || "Article",
+              title: artTitle,
+              subtitle: art.subtitle || "",
+              summary_zh: art.summary_zh || "",
+              difficulty: normalizeDifficulty(art.difficulty),
+              difficulty_reason: String(art.difficulty_reason || "").trim(),
+              tags: Array.isArray(art.tags) ? art.tags : [],
+              paragraphs: art.paragraphs,
+              vocabulary: art.vocabulary || [],
+              chatHistory: [],
+            };
+            normalizeArticleRecord(record);
+            await saveArticleToDisk(record);
+            articles.unshift(record);
+            newlyCreatedArticles.push(record);
+            batchAdded++;
+            const diffInfo = getDifficultyMeta(record.difficulty);
+            appendParseLog(
+              `✅ [${label}${usedTextLayer ? "·⚡" : "·🖼️"}] 已入架：《${record.title}》 (${record.category} · ${
+                getLanguageMeta(record.lang).shortLabel
+              }${diffInfo.level ? " · " + diffInfo.shortLabel : ""})`
+            );
+          }
 
-        setAutoImportProgress({
-          active: true,
-          text: `${fileLabel} · 完成 ${i + 1}/${batches.length} 批（已入架 ${newlyCreatedArticles.length} 篇）`,
-          pct: Math.round(((i + 1) / batches.length) * 100),
-        });
+          completedBatches++;
+          if (batchAdded === 0) {
+            appendParseLog(`· [${label}] 无新增正文（可能为封面/目录/广告页）`);
+          } else {
+            renderArticleShelf();
+          }
+
+          const elapsedSec = ((Date.now() - parseStartMs) / 1000).toFixed(1);
+          setAutoImportProgress({
+            active: true,
+            text: `${fileLabel} · 完成 ${completedBatches}/${batches.length} 批（已入架 ${newlyCreatedArticles.length} 篇 · ${elapsedSec}s）`,
+            pct: Math.round((completedBatches / batches.length) * 100),
+          });
+        }
+      };
+
+      const laneCount = Math.min(concurrency, batches.length);
+      await Promise.all(Array.from({ length: laneCount }, () => runBatchWorker()));
+
+      if (pdfParseCancelRequested) {
+        appendParseLog("⏹ 已按你的要求停止剩余批次（此前解析的文章均已保存到书架）");
       }
 
       if (newlyCreatedArticles.length === 0) {
@@ -3620,11 +3787,13 @@
           showToast("所选页面未检测到正文文章（可能是纯封面或广告页），请尝试其他页码。");
         }
       } else {
+        const elapsedTotal = ((Date.now() - parseStartMs) / 1000).toFixed(1);
         const stopHint = pdfParseCancelRequested ? "（已手动停止）" : "";
         const failHint = failedBatches > 0 ? `，${failedBatches} 批跳过` : "";
+        const adHint = skippedEmptyBatches > 0 ? `，跳过 ${skippedEmptyBatches} 批广告/纯图页` : "";
         showToast(
-          `🎉 ${stopHint}成功将 ${newlyCreatedArticles.length} 篇文章自动分类加入书架${failHint}！`,
-          5000
+          `🎉 ${stopHint}成功入架 ${newlyCreatedArticles.length} 篇文章（用时 ${elapsedTotal}s${adHint}${failHint}）！`,
+          5500
         );
         if (!pdfParseCancelRequested) {
           closeModal("importModal");
@@ -3687,11 +3856,12 @@
 
   async function reloadArticlesFromServer() {
     try {
-      const artRes = await fetch("/api/articles");
+      const artRes = await fetch("/api/articles?summary=1");
       if (artRes.ok) {
         const list = await artRes.json();
         if (Array.isArray(list) && list.length > 0) {
           articles = list.map(normalizeArticleRecord);
+          fullSearchHydrationStarted = false;
           renderArticleShelf();
         }
       }
@@ -3700,9 +3870,7 @@
 
   // P0 #3 & Round 2 P0 #2: Shared Original PDF Loader, Docked Split-Screen Companion & Full Modal Viewer
   async function ensureOriginPdfDocLoaded(pdfName) {
-    if (!window.pdfjsLib) {
-      throw new Error("PDF.js 渲染组件未就绪");
-    }
+    const pdfjsLib = await window.PdfHelper.ensurePdfJsLoaded();
     let pdfDoc = originPdfDocCache.get(pdfName);
     if (!pdfDoc) {
       const res = await fetch(`/api/pdfs/${encodeURIComponent(pdfName)}`);
@@ -3710,7 +3878,7 @@
         throw new Error(`本地 pdfs/ 目录中未找到 ${pdfName} (HTTP ${res.status})`);
       }
       const buf = await res.arrayBuffer();
-      pdfDoc = await window.pdfjsLib.getDocument({ data: buf }).promise;
+      pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
       originPdfDocCache.set(pdfName, pdfDoc);
     }
     originPdfActiveDoc = pdfDoc;
@@ -4126,57 +4294,85 @@
     pdfParseCancelRequested = false;
     if (el.btnStartEpubImport) el.btnStartEpubImport.disabled = true;
     let addedCount = 0;
+    let doneCount = 0;
+    const epubStartMs = Date.now();
+    const chaptersToRun = checkedIndices
+      .map((idx) => loadedEpubData.chapters[idx])
+      .filter((ch) => ch && !isDuplicateParsedArticle(loadedEpubData.fileName, ch.title));
+    const epubConcurrency = Math.min(3, Math.max(1, chaptersToRun.length));
+
+    if (chaptersToRun.length > 0 && window.GeminiService.isUsingAntigravity()) {
+      window.GeminiService.warmAntigravityWorkers({
+        taskType: "parse_text",
+        count: epubConcurrency,
+        fastParse: true,
+      });
+    }
 
     try {
-      for (let i = 0; i < checkedIndices.length; i++) {
-        if (pdfParseCancelRequested) break;
-        const ch = loadedEpubData.chapters[checkedIndices[i]];
-        if (!ch) continue;
-        if (isDuplicateParsedArticle(loadedEpubData.fileName, ch.title)) {
-          continue;
-        }
-        const msg = `EPUB《${loadedEpubData.bookTitle}》· 第 ${i + 1}/${checkedIndices.length} 章：《${ch.title}》`;
-        setAutoImportProgress({
-          active: true,
-          text: msg,
-          pct: Math.round(((i + 0.3) / checkedIndices.length) * 100),
-        });
-        if (el.epubImportStatus) el.epubImportStatus.textContent = `⏳ 正在解析 ${msg}…`;
+      let nextIdx = 0;
+      const runEpubWorker = async () => {
+        while (true) {
+          if (pdfParseCancelRequested) break;
+          const myPos = nextIdx++;
+          if (myPos >= chaptersToRun.length) break;
+          const ch = chaptersToRun[myPos];
+          const msg = `EPUB《${loadedEpubData.bookTitle}》· ${epubConcurrency} 路并发（已完成 ${doneCount}/${chaptersToRun.length} 章）`;
+          setAutoImportProgress({
+            active: true,
+            text: msg,
+            pct: Math.max(5, Math.round((doneCount / chaptersToRun.length) * 100)),
+          });
+          if (el.epubImportStatus) el.epubImportStatus.textContent = `⚡ 正在并发解析《${ch.title}》…`;
 
-        try {
-          const art = await window.GeminiService.parseRawTextArticle(ch.text, ch.title);
-          const record = {
-            id: "doc_epub_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
-            sourceFile: loadedEpubData.fileName,
-            issueTitle: loadedEpubData.bookTitle,
-            pageRange: `Ch.${ch.index}`,
-            pageNumber: ch.index,
-            createdAt: new Date().toISOString(),
-            lang: art.lang || loadedEpubData.lang || "",
-            category: art.category || "Books & Essays",
-            section: loadedEpubData.bookTitle,
-            title: art.title || ch.title,
-            subtitle: art.subtitle || "",
-            summary_zh: art.summary_zh || "",
-            difficulty: normalizeDifficulty(art.difficulty),
-            difficulty_reason: String(art.difficulty_reason || "").trim(),
-            tags: Array.isArray(art.tags) ? art.tags : [],
-            paragraphs: art.paragraphs || [],
-            vocabulary: art.vocabulary || [],
-            chatHistory: [],
-          };
-          normalizeArticleRecord(record);
-          await saveArticleToDisk(record);
-          articles.unshift(record);
-          addedCount++;
-          renderArticleShelf();
-        } catch (chErr) {
-          console.warn("EPUB chapter parse failed:", ch.title, chErr);
+          try {
+            const art = await window.GeminiService.parseRawTextArticle(ch.text, ch.title, { fastParse: true });
+            const record = {
+              id: "doc_epub_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+              sourceFile: loadedEpubData.fileName,
+              issueTitle: loadedEpubData.bookTitle,
+              pageRange: `Ch.${ch.index}`,
+              pageNumber: ch.index,
+              createdAt: new Date().toISOString(),
+              lang: art.lang || loadedEpubData.lang || "",
+              category: art.category || "Books & Essays",
+              section: loadedEpubData.bookTitle,
+              title: art.title || ch.title,
+              subtitle: art.subtitle || "",
+              summary_zh: art.summary_zh || "",
+              difficulty: normalizeDifficulty(art.difficulty),
+              difficulty_reason: String(art.difficulty_reason || "").trim(),
+              tags: Array.isArray(art.tags) ? art.tags : [],
+              paragraphs: art.paragraphs || [],
+              vocabulary: art.vocabulary || [],
+              chatHistory: [],
+            };
+            normalizeArticleRecord(record);
+            await saveArticleToDisk(record);
+            articles.unshift(record);
+            addedCount++;
+            renderArticleShelf();
+          } catch (chErr) {
+            console.warn("EPUB chapter parse failed:", ch.title, chErr);
+          } finally {
+            doneCount++;
+            const elapsedSec = ((Date.now() - epubStartMs) / 1000).toFixed(1);
+            setAutoImportProgress({
+              active: true,
+              text: `EPUB《${loadedEpubData.bookTitle}》· 已完成 ${doneCount}/${chaptersToRun.length} 章（${elapsedSec}s）`,
+              pct: Math.round((doneCount / chaptersToRun.length) * 100),
+            });
+          }
         }
+      };
+
+      if (chaptersToRun.length > 0) {
+        await Promise.all(Array.from({ length: epubConcurrency }, () => runEpubWorker()));
       }
 
       if (addedCount > 0) {
-        showToast(`🎉 成功导入《${loadedEpubData.bookTitle}》的 ${addedCount} 个章节到书架！`, 5000);
+        const elapsedTotal = ((Date.now() - epubStartMs) / 1000).toFixed(1);
+        showToast(`🎉 成功并发导入《${loadedEpubData.bookTitle}》的 ${addedCount} 个章节（用时 ${elapsedTotal}s）！`, 5000);
         if (!pdfParseCancelRequested) {
           closeModal("importModal");
           switchMainView("shelf");
@@ -4616,13 +4812,13 @@
     if (activeView === "shelf") renderArticleShelf();
   }
 
-  function startPlaylistPlayback() {
+  async function startPlaylistPlayback() {
     if (playlistQueue.length === 0) {
       showToast("连播队列为空，请先在卡片上点「＋队列」或点「📻 连播当前列表」");
       return;
     }
     const firstId = playlistQueue[0];
-    selectArticle(firstId, true);
+    await selectArticle(firstId, true);
     const resumeIdx =
       currentArticle.studyStatus === "done" ? 0 : Math.max(0, currentArticle.lastSentenceIdx || 0);
     playSentenceAt(resumeIdx, true);
@@ -4797,7 +4993,13 @@
       el.btnNavShelf.addEventListener("click", () => switchMainView("shelf"));
     }
     if (el.btnNavReader) {
-      el.btnNavReader.addEventListener("click", () => switchMainView("reader"));
+      el.btnNavReader.addEventListener("click", async () => {
+        if (currentArticle && currentArticle._isSummary) {
+          await selectArticle(currentArticle.id, true);
+        } else {
+          switchMainView("reader");
+        }
+      });
     }
     if (el.btnBackToShelf) {
       el.btnBackToShelf.addEventListener("click", () => switchMainView("shelf"));
@@ -4809,8 +5011,12 @@
       });
     }
     if (el.shelfSearchInput) {
+      el.shelfSearchInput.addEventListener("focus", () => {
+        hydrateFullSearchIndexInBackground();
+      });
       el.shelfSearchInput.addEventListener("input", () => {
         shelfSearchQuery = el.shelfSearchInput.value;
+        hydrateFullSearchIndexInBackground();
         renderArticleShelf();
       });
     }
@@ -4915,7 +5121,7 @@
     }
     if (el.btnSaveCategory) {
       el.btnSaveCategory.addEventListener("click", async () => {
-        const art = articles.find((a) => a.id === editingCategoryArticleId);
+        const art = await ensureFullArticleLoaded(editingCategoryArticleId);
         if (!art) return;
         const customCat = el.inputCustomCategory.value.trim();
         art.category = customCat || el.selectEditCategory.value || "Demo / Custom";
@@ -5435,6 +5641,9 @@
     el.btnImportPdf.addEventListener("click", () => {
       openModal("importModal");
       refreshLocalPdfsList();
+      // Pre-load PDF.js & warm an Antigravity worker while user chooses a document
+      window.PdfHelper.ensurePdfJsLoaded().catch(() => {});
+      window.GeminiService.warmAntigravityWorkers({ taskType: "parse_pdf_text", count: 2, fastParse: true });
     });
     if (el.btnOpenExternal) {
       el.btnOpenExternal.addEventListener("click", openInSystemBrowser);
@@ -5846,12 +6055,15 @@
       el.btnOpenExternal?.classList.remove("hidden");
     }
 
-    await window.GeminiService.checkAntigravityStatus();
+    // Fire Antigravity status check in parallel so first-paint Bookshelf never blocks on backend auth checks
     updateApiStatusIndicator();
+    window.GeminiService.checkAntigravityStatus()
+      .then(() => updateApiStatusIndicator())
+      .catch(() => {});
     bindEvents();
 
     try {
-      const [artRes, vocRes] = await Promise.all([fetch("/api/articles"), fetch("/api/vocab")]);
+      const [artRes, vocRes] = await Promise.all([fetch("/api/articles?summary=1"), fetch("/api/vocab")]);
       if (artRes.ok) articles = await artRes.json();
       if (vocRes.ok) vocabList = await vocRes.json();
     } catch {
@@ -5869,10 +6081,13 @@
     el.vocabCountBadge.textContent = String(vocabList.length || 0);
     updateSrsDueBadge();
     populateBrowserVoicePicker();
-    // Pre-select the first magazine article in cover-to-cover page order
+    // Pre-select the first magazine article in cover-to-cover page order without blocking first paint
     const sortedByPage = articles.slice().sort((a, b) => a.pageNumber - b.pageNumber);
     selectArticle(sortedByPage[0].id, false);
     switchMainView("shelf");
+
+    // Silently hydrate full body text after idle so full-sentence bookshelf search is instant
+    setTimeout(() => hydrateFullSearchIndexInBackground(), 3000);
   }
 
   init();

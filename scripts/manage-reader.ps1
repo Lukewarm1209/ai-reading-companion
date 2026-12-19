@@ -14,9 +14,11 @@ $RootDir = Split-Path -Parent $ScriptDir
 $ServerScript = Join-Path $RootDir "server.ps1"
 $DataDir = Join-Path $RootDir "data"
 $PidFile = Join-Path $DataDir "server.pid"
+$AuthCacheFile = Join-Path $DataDir "agy_auth_cache.json"
 $LogFile = Join-Path $DataDir "server.log"
 $ErrLogFile = Join-Path $DataDir "server.err.log"
 $BaseUrl = "http://localhost:$Port"
+$FastApiUrl = "http://127.0.0.1:$Port"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 if (-not (Test-Path $DataDir)) {
@@ -76,6 +78,44 @@ function Find-AgyExe {
     return ""
 }
 
+function Test-PortListening([int]$TargetPort) {
+    try {
+        $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+        foreach ($ep in $listeners) {
+            if ($ep.Port -eq $TargetPort) { return $true }
+        }
+    } catch {}
+    return $false
+}
+
+function Read-AgyAuthCache([string]$AgyPath) {
+    if ([string]::IsNullOrWhiteSpace($AgyPath) -or -not (Test-Path $AuthCacheFile -PathType Leaf)) {
+        return $null
+    }
+    try {
+        $raw = [System.IO.File]::ReadAllText($AuthCacheFile, $Utf8NoBom)
+        $obj = $raw | ConvertFrom-Json
+        if (-not $obj -or [string]$obj.agyPath -ne $AgyPath) { return $null }
+        $checkedUtc = [DateTime]::Parse([string]$obj.checkedAtUtc).ToUniversalTime()
+        # Trust cached auth for 24h during fast launch; server.ps1 refreshes it asynchronously in background
+        if (([DateTime]::UtcNow - $checkedUtc).TotalHours -lt 24) {
+            return [bool]$obj.signedIn
+        }
+    } catch {}
+    return $null
+}
+
+function Write-AgyAuthCache([string]$AgyPath, [bool]$SignedIn) {
+    try {
+        $payload = (@{
+            agyPath = $AgyPath
+            signedIn = $SignedIn
+            checkedAtUtc = [DateTime]::UtcNow.ToString("o")
+        } | ConvertTo-Json -Compress)
+        [System.IO.File]::WriteAllText($AuthCacheFile, $payload, $Utf8NoBom)
+    } catch {}
+}
+
 function Test-AgySignedIn([string]$AgyPath) {
     if ([string]::IsNullOrWhiteSpace($AgyPath) -or -not (Test-Path $AgyPath -PathType Leaf)) {
         return $false
@@ -86,10 +126,14 @@ function Test-AgySignedIn([string]$AgyPath) {
         $p = Start-Process -FilePath $AgyPath -ArgumentList @("login", "--status") -RedirectStandardOutput $tmpOut -RedirectStandardError $tmpErr -WindowStyle Hidden -PassThru
         if ($p.WaitForExit(10000)) {
             $outText = if (Test-Path $tmpOut) { [System.IO.File]::ReadAllText($tmpOut, $Utf8NoBom) } else { "" }
+            $ok = $false
             if ($outText -match "Signed in") {
-                return $true
+                $ok = $true
+            } else {
+                try { $ok = ($p.ExitCode -eq 0) } catch { $ok = $false }
             }
-            try { return ($p.ExitCode -eq 0) } catch { return $false }
+            Write-AgyAuthCache -AgyPath $AgyPath -SignedIn $ok
+            return $ok
         }
         try { $p.Kill() } catch {}
         return $false
@@ -176,10 +220,13 @@ function Get-RecordedPid {
 function Get-ReaderStatus {
     $recordedPid = Get-RecordedPid
     $health = $null
-    try {
-        $health = Invoke-RestMethod -Uri "$BaseUrl/api/health" -Method GET -TimeoutSec 2
-    } catch {
-        $health = $null
+    # Fast kernel TCP listener check avoids Windows 2-second IPv6/IPv4 localhost connection-refused timeouts
+    if (Test-PortListening $Port) {
+        try {
+            $health = Invoke-RestMethod -Uri "$FastApiUrl/api/health" -Method GET -TimeoutSec 2
+        } catch {
+            $health = $null
+        }
     }
     $running = ($null -ne $health -and $health.ok -eq $true)
     $activePid = if ($running -and $health.pid) { [int]$health.pid } else { $recordedPid }
@@ -250,15 +297,17 @@ function Start-ReaderService([switch]$OpenBrowser, [switch]$EnableAutoShutdown) 
     if ($EnableAutoShutdown) {
         $argsList += "-AutoShutdown"
     }
+    if ($OpenBrowser) {
+        $argsList += "-OpenBrowser"
+    }
     $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argsList -WorkingDirectory $RootDir -RedirectStandardOutput $LogFile -RedirectStandardError $ErrLogFile -WindowStyle Hidden -PassThru
 
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 350
+        Start-Sleep -Milliseconds 80
         $check = Get-ReaderStatus
         if ($check.running) {
             Write-Host "Reader started! URL: $($check.url) | PID: $($check.pid) | Antigravity: $($check.antigravityMode) (available=$($check.antigravityAvailable)) | AutoStop: $($check.autoShutdown)" -ForegroundColor Green
-            if ($OpenBrowser) { Open-ReaderInBrowser }
             return $true
         }
         if ($proc.HasExited) {
@@ -281,11 +330,11 @@ function Stop-ReaderService {
     if ($st.running) {
         Write-Host "Stopping Reader server (PID $targetPid)..." -ForegroundColor Cyan
         try {
-            $null = Invoke-RestMethod -Uri "$BaseUrl/api/shutdown" -Method POST -TimeoutSec 3
+            $null = Invoke-RestMethod -Uri "$FastApiUrl/api/shutdown" -Method POST -TimeoutSec 3
         } catch {}
         $deadline = (Get-Date).AddSeconds(3)
         while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 250
+            Start-Sleep -Milliseconds 100
             $check = Get-ReaderStatus
             if (-not $check.running) { break }
         }
@@ -339,17 +388,20 @@ Initialize-SystemProxyEnv
 
 switch ($Action) {
     "launch" {
-        # Silent double-click flow: hide PowerShell completely and auto-exit when the Reader tab closes
-        $cur = Get-ReaderStatus
-        if ($cur.running) {
-            if (-not $NoBrowser) { Open-ReaderInBrowser }
-            exit 0
+        # Silent double-click flow: avoid double PowerShell boot and skip blocking auth checks when cached
+        if (Test-PortListening $Port) {
+            $cur = Get-ReaderStatus
+            if ($cur.running) {
+                if (-not $NoBrowser) { Open-ReaderInBrowser }
+                exit 0
+            }
         }
 
         $hasSession = (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_LS_ADDRESS)) -and (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_CSRF_TOKEN))
         if (-not $hasSession) {
             $agy = Find-AgyExe
-            $signed = if ($agy) { Test-AgySignedIn $agy } else { $false }
+            $cachedSigned = if ($agy) { Read-AgyAuthCache $agy } else { $null }
+            $signed = if ($null -ne $cachedSigned) { $cachedSigned } elseif ($agy) { Test-AgySignedIn $agy } else { $false }
             if ((-not $agy -or -not $signed) -and -not $NoBrowser) {
                 # Only show a visible setup window if one-time Antigravity CLI install/sign-in is required
                 $setupProc = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $MyInvocation.MyCommand.Path, "-Action", "setup") -WorkingDirectory $RootDir -PassThru
@@ -357,8 +409,12 @@ switch ($Action) {
             }
         }
 
-        $ok = Start-ReaderService -OpenBrowser:(-not $NoBrowser) -EnableAutoShutdown
-        exit $(if ($ok) { 0 } else { 1 })
+        # Run server.ps1 directly inside this already-hidden PowerShell process to eliminate a second cold boot
+        if (-not (Test-Path $ServerScript -PathType Leaf)) {
+            exit 1
+        }
+        & $ServerScript -Port $Port -OpenBrowser:(-not $NoBrowser) -AutoShutdown
+        exit $LASTEXITCODE
     }
     "setup" {
         $res = Ensure-AntigravityCli -AllowInteractiveLogin

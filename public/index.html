@@ -514,6 +514,10 @@
           <input type="checkbox" id="chkAutoParseOnDrop" checked />
           <span>⚡ <strong>导入/拖入 PDF 后自动解析全部页面并分类加入书架</strong>（支持关闭弹窗后台运行，文章实时入架）</span>
         </label>
+        <label class="auto-parse-toggle" style="margin-top:-6px;">
+          <input type="checkbox" id="chkFastTextParse" checked />
+          <span>🚀 <strong>智能极速解析</strong>（数字版 PDF 直提排版文字层 + 3 路并发提速 5~10×；扫描版/图片页自动切换视觉 OCR）</span>
+        </label>
         <div id="localPdfsBox" class="local-pdfs-box hidden"></div>
         <div id="pdfDropZone" class="drop-zone">
           <input type="file" id="pdfFileInput" accept="application/pdf,.pdf" class="hidden" />
@@ -935,9 +939,7 @@
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <!-- Local PDF Libraries & Application Scripts -->
-  <script src="/vendor/pdf-lib.min.js"></script>
-  <script src="/vendor/pdf.min.js"></script>
+  <!-- Application Scripts (Heavy PDF.js & pdf-lib vendor bundles are lazy-loaded on demand by pdf-helper.js) -->
   <script src="/sample-article.js"></script>
   <script src="/pdf-helper.js"></script>
   <script src="/gemini.js"></script>

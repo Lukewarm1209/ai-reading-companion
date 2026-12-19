@@ -7,6 +7,7 @@ plus native macOS tools (PDFKit via osascript JXA, say + afconvert, scutil).
 
 import argparse
 import base64
+import datetime
 import html
 import io
 import json
@@ -39,6 +40,8 @@ AUDIO_DIR = DATA_DIR / "audio"
 TMP_JOBS_DIR = DATA_DIR / "tmp_jobs"
 VOCAB_FILE = DATA_DIR / "vocab.json"
 PID_FILE = DATA_DIR / "server.pid"
+AUTH_CACHE_FILE = DATA_DIR / "agy_auth_cache.json"
+SHELF_INDEX_FILE = DATA_DIR / "shelf_index.json"
 RENDER_JXA = ROOT_DIR / "scripts" / "macos" / "render-pdf.jxa"
 
 for _d in (PUBLIC_DIR, PDFS_DIR, DATA_DIR, ARTICLES_DIR, AUDIO_DIR, TMP_JOBS_DIR):
@@ -49,7 +52,10 @@ if not VOCAB_FILE.exists():
 
 STATE_LOCK = threading.Lock()
 ANTIGRAVITY_JOBS = {}
+AGY_WORKER_POOL = []
 AGY_STATUS_CACHE = {"checked_at": 0.0, "result": None}
+AGY_AUTH_REFRESHING = False
+SHELF_INDEX_CACHE = {"signature": "", "json": ""}
 MAC_VOICES_CACHE = None
 ACTIVE_CLIENTS = {}
 SAW_ANY_CLIENT = False
@@ -321,7 +327,74 @@ def is_conversation_service_available() -> bool:
     )
 
 
-def get_antigravity_backend_status(force_refresh: bool = False) -> dict:
+def read_agy_auth_cache(agy_path: str):
+    if not agy_path or not AUTH_CACHE_FILE.is_file():
+        return None
+    try:
+        obj = json.loads(AUTH_CACHE_FILE.read_text(encoding="utf-8"))
+        if obj.get("agyPath") != agy_path:
+            return None
+        ts = str(obj.get("checkedAtUtc") or "").replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(ts).astimezone(datetime.timezone.utc)
+        age = (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()
+        if age < 86400:
+            return {"signedIn": bool(obj.get("signedIn")), "ageSec": age}
+    except Exception:
+        pass
+    return None
+
+
+def write_agy_auth_cache(agy_path: str, signed_in: bool):
+    try:
+        payload = {
+            "agyPath": agy_path,
+            "signedIn": bool(signed_in),
+            "checkedAtUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        AUTH_CACHE_FILE.write_text(json.dumps(payload), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def start_async_agy_auth_check(agy_path: str):
+    global AGY_AUTH_REFRESHING
+    if not agy_path:
+        return
+    with STATE_LOCK:
+        if AGY_AUTH_REFRESHING:
+            return
+        AGY_AUTH_REFRESHING = True
+
+    def _worker():
+        global AGY_AUTH_REFRESHING
+        signed_in = False
+        try:
+            proc = subprocess.run(
+                [agy_path, "login", "--status"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if "Signed in" in (proc.stdout or "") or proc.returncode == 0:
+                signed_in = True
+        except Exception:
+            signed_in = False
+        res = {
+            "available": signed_in,
+            "mode": "agy_cli" if signed_in else "agy_cli_unauthenticated",
+            "signedIn": signed_in,
+            "agyPath": agy_path,
+        }
+        write_agy_auth_cache(agy_path, signed_in)
+        with STATE_LOCK:
+            AGY_STATUS_CACHE["checked_at"] = time.monotonic()
+            AGY_STATUS_CACHE["result"] = res
+            AGY_AUTH_REFRESHING = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def get_antigravity_backend_status(force_refresh: bool = False, non_blocking: bool = False) -> dict:
     agy_path = find_agy_bin()
     if is_conversation_service_available():
         return {
@@ -340,8 +413,32 @@ def get_antigravity_backend_status(force_refresh: bool = False) -> dict:
     now = time.monotonic()
     with STATE_LOCK:
         cached = AGY_STATUS_CACHE["result"]
-        if not force_refresh and cached and (now - AGY_STATUS_CACHE["checked_at"] < 30.0):
+        if not force_refresh and cached and (now - AGY_STATUS_CACHE["checked_at"] < 120.0):
             return dict(cached)
+
+    if not force_refresh:
+        disk_cache = read_agy_auth_cache(agy_path)
+        if disk_cache is not None:
+            res = {
+                "available": disk_cache["signedIn"],
+                "mode": "agy_cli" if disk_cache["signedIn"] else "agy_cli_unauthenticated",
+                "signedIn": disk_cache["signedIn"],
+                "agyPath": agy_path,
+            }
+            with STATE_LOCK:
+                AGY_STATUS_CACHE["checked_at"] = now
+                AGY_STATUS_CACHE["result"] = res
+            if disk_cache["ageSec"] >= 300:
+                start_async_agy_auth_check(agy_path)
+            return dict(res)
+        if non_blocking:
+            start_async_agy_auth_check(agy_path)
+            return {
+                "available": True,
+                "mode": "agy_cli",
+                "signedIn": True,
+                "agyPath": agy_path,
+            }
 
     signed_in = False
     try:
@@ -362,6 +459,7 @@ def get_antigravity_backend_status(force_refresh: bool = False) -> dict:
         "signedIn": signed_in,
         "agyPath": agy_path,
     }
+    write_agy_auth_cache(agy_path, signed_in)
     with STATE_LOCK:
         AGY_STATUS_CACHE["checked_at"] = now
         AGY_STATUS_CACHE["result"] = res
@@ -378,6 +476,299 @@ def resolve_agy_cli_model(model_name: str) -> str:
     if lower == "pro":
         return "gemini-4-neon-high"
     return m
+
+
+def resolve_agy_cli_model_for_task(model_name: str, task_type: str, fast_mode: bool = True) -> str:
+    resolved = resolve_agy_cli_model(model_name)
+    if task_type in ("lookup_word", "rate_difficulty", "scan_toc"):
+        return re.sub(r"-(xhigh|high|medium)$", "-low", resolved)
+    if fast_mode and task_type in ("parse_pdf_text", "parse_text"):
+        return re.sub(r"-(xhigh|high|medium)$", "-low", resolved)
+    if fast_mode and task_type == "parse_pdf":
+        return re.sub(r"-(xhigh|high)$", "-medium", resolved)
+    return resolved
+
+
+class AgyStreamWorker:
+    """Persistent warm Antigravity CLI stream-json worker eliminating per-call cold start."""
+
+    def __init__(self, agy_path: str, cli_model: str):
+        self.id = uuid.uuid4().hex[:8]
+        self.model = cli_model
+        self.busy = False
+        self.turns_used = 0
+        self.last_used_mono = time.monotonic()
+        self.lock = threading.Lock()
+        self.active_job = None
+        self.stderr_tail = ""
+        self.proc = subprocess.Popen(
+            [
+                agy_path,
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--model",
+                cli_model,
+                "--disable-slash-commands",
+                "--print-timeout",
+                "180s",
+            ],
+            cwd=str(ROOT_DIR),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+        threading.Thread(target=self._stdout_loop, daemon=True).start()
+        threading.Thread(target=self._stderr_loop, daemon=True).start()
+
+    def _stderr_loop(self):
+        try:
+            while self.proc.stderr:
+                chunk = self.proc.stderr.read(4096)
+                if not chunk:
+                    break
+                txt = chunk.decode("utf-8", errors="replace")
+                with self.lock:
+                    self.stderr_tail = (self.stderr_tail + txt)[-800:]
+        except Exception:
+            pass
+
+    def _stdout_loop(self):
+        try:
+            for raw_line in iter(self.proc.stdout.readline, b""):
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                ev_type = ev.get("event")
+                with self.lock:
+                    job = self.active_job
+                    if not job:
+                        continue
+                    if ev_type == "step_update":
+                        su = ev.get("step_update") or {}
+                        if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                            job["partialParts"].append(str(su["text_delta"]))
+                    elif ev_type == "result":
+                        ro = ev.get("result") or {}
+                        job["resultStatus"] = str(ro.get("status") or "")
+                        job["reply"] = str(ro.get("response") or "")
+                        job["cliError"] = str(ro.get("error") or "")
+                        job["turnDone"] = True
+        except Exception:
+            pass
+        finally:
+            with self.lock:
+                if self.active_job:
+                    self.active_job["eof"] = True
+
+    def is_alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def send_prompt(self, prompt_text: str, job_dict: dict):
+        ndjson = (
+            json.dumps(
+                {"event": "user", "message": {"content": prompt_text}},
+                ensure_ascii=False,
+            )
+            + "\n"
+        ).encode("utf-8")
+        with self.lock:
+            self.active_job = job_dict
+        self.proc.stdin.write(ndjson)
+        self.proc.stdin.flush()
+
+    def dispose(self):
+        try:
+            if self.proc and self.proc.stdin:
+                self.proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            if self.proc and self.proc.poll() is None:
+                self.proc.kill()
+        except Exception:
+            pass
+        with STATE_LOCK:
+            if self in AGY_WORKER_POOL:
+                AGY_WORKER_POOL.remove(self)
+
+
+def ensure_standby_agy_workers(agy_path: str, cli_model: str, desired_idle: int = 1):
+    if not agy_path or not cli_model:
+        return
+    capped = max(1, min(3, int(desired_idle or 1)))
+    to_spawn = 0
+    with STATE_LOCK:
+        alive = []
+        idle_for_model = 0
+        for w in AGY_WORKER_POOL:
+            if w.is_alive():
+                alive.append(w)
+                if not w.busy and w.model == cli_model:
+                    idle_for_model += 1
+        AGY_WORKER_POOL[:] = alive
+        room = max(0, 4 - len(alive))
+        to_spawn = min(room, max(0, capped - idle_for_model))
+
+    for _ in range(to_spawn):
+        try:
+            w = AgyStreamWorker(agy_path, cli_model)
+            with STATE_LOCK:
+                AGY_WORKER_POOL.append(w)
+        except Exception:
+            break
+
+
+def acquire_agy_worker(agy_path: str, cli_model: str, prefer_fresh: bool = False) -> AgyStreamWorker:
+    chosen = None
+    with STATE_LOCK:
+        alive = []
+        for w in AGY_WORKER_POOL:
+            if w.is_alive():
+                alive.append(w)
+                if not w.busy and w.model == cli_model:
+                    if prefer_fresh:
+                        if w.turns_used == 0 and chosen is None:
+                            chosen = w
+                    elif chosen is None or w.turns_used < chosen.turns_used:
+                        chosen = w
+        AGY_WORKER_POOL[:] = alive
+        if chosen is not None:
+            chosen.busy = True
+            chosen.last_used_mono = time.monotonic()
+            return chosen
+
+    fresh = AgyStreamWorker(agy_path, cli_model)
+    fresh.busy = True
+    fresh.last_used_mono = time.monotonic()
+    with STATE_LOCK:
+        AGY_WORKER_POOL.append(fresh)
+    return fresh
+
+
+def prune_idle_agy_workers():
+    now = time.monotonic()
+    to_dispose = []
+    with STATE_LOCK:
+        idle_kept = 0
+        for w in list(AGY_WORKER_POOL):
+            if not w.is_alive():
+                to_dispose.append(w)
+            elif not w.busy:
+                idle_sec = now - w.last_used_mono
+                if idle_sec > 360.0 or (idle_kept >= 1 and idle_sec > 90.0):
+                    to_dispose.append(w)
+                else:
+                    idle_kept += 1
+    for w in to_dispose:
+        w.dispose()
+
+
+def get_articles_dir_signature() -> str:
+    files = [f for f in ARTICLES_DIR.glob("*.json") if f.is_file()]
+    if not files:
+        return "0|0"
+    max_ns = max(f.stat().st_mtime_ns for f in files)
+    return f"{len(files)}|{max_ns}"
+
+
+def build_article_summary_record(obj: dict) -> dict:
+    lang_code = str(obj.get("lang") or "")
+    is_cjk = bool(re.match(r"^(ja|zh|ko)", lang_code, re.I))
+    sent_count = 0
+    word_count = 0
+    for p in obj.get("paragraphs") or []:
+        for st in p.get("sentences") or []:
+            sent_count += 1
+            en_txt = str(st.get("en") or "").strip()
+            if en_txt:
+                if is_cjk:
+                    word_count += len(re.sub(r"\s+", "", en_txt))
+                else:
+                    word_count += len(en_txt.split())
+    chat_hist = obj.get("chatHistory") or []
+    vocab_words = [
+        str(v.get("word") or "")
+        for v in (obj.get("vocabulary") or [])[:6]
+        if isinstance(v, dict) and v.get("word")
+    ]
+    return {
+        "id": str(obj.get("id") or ""),
+        "sourceFile": str(obj.get("sourceFile") or ""),
+        "sourceUrl": str(obj.get("sourceUrl") or ""),
+        "issueTitle": str(obj.get("issueTitle") or ""),
+        "pageRange": str(obj.get("pageRange") or ""),
+        "pageNumber": obj.get("pageNumber"),
+        "createdAt": str(obj.get("createdAt") or ""),
+        "lang": lang_code,
+        "category": str(obj.get("category") or ""),
+        "section": str(obj.get("section") or ""),
+        "title": str(obj.get("title") or ""),
+        "subtitle": str(obj.get("subtitle") or ""),
+        "summary_zh": str(obj.get("summary_zh") or ""),
+        "difficulty": int(obj.get("difficulty") or 0),
+        "difficulty_reason": str(obj.get("difficulty_reason") or ""),
+        "tags": [str(t) for t in (obj.get("tags") or []) if t],
+        "studyStatus": str(obj.get("studyStatus") or ""),
+        "progressPct": int(obj.get("progressPct") or 0),
+        "lastSentenceIdx": int(obj.get("lastSentenceIdx") or 0),
+        "noteCount": len(chat_hist) // 2,
+        "vocabWords": vocab_words,
+        "_sentCount": sent_count,
+        "_wordCount": word_count,
+        "_isSummary": True,
+    }
+
+
+def get_shelf_index_json() -> str:
+    sig = get_articles_dir_signature()
+    with STATE_LOCK:
+        if SHELF_INDEX_CACHE["signature"] == sig and SHELF_INDEX_CACHE["json"]:
+            return SHELF_INDEX_CACHE["json"]
+
+    if SHELF_INDEX_FILE.is_file():
+        try:
+            disk = json.loads(SHELF_INDEX_FILE.read_text(encoding="utf-8"))
+            if isinstance(disk, dict) and disk.get("signature") == sig and isinstance(disk.get("items"), list):
+                out_json = json.dumps(disk["items"], ensure_ascii=False)
+                with STATE_LOCK:
+                    SHELF_INDEX_CACHE["signature"] = sig
+                    SHELF_INDEX_CACHE["json"] = out_json
+                return out_json
+        except Exception:
+            pass
+
+    files = sorted(
+        (f for f in ARTICLES_DIR.glob("*.json") if f.is_file()),
+        key=lambda f: f.stat().st_mtime,
+        reverse=True,
+    )
+    summaries = []
+    for f in files:
+        try:
+            txt = f.read_text(encoding="utf-8", errors="replace").strip()
+            if txt.startswith("{"):
+                summaries.append(build_article_summary_record(json.loads(txt)))
+        except Exception:
+            continue
+    out_json = json.dumps(summaries, ensure_ascii=False)
+    with STATE_LOCK:
+        SHELF_INDEX_CACHE["signature"] = sig
+        SHELF_INDEX_CACHE["json"] = out_json
+    try:
+        SHELF_INDEX_FILE.write_text(
+            json.dumps({"signature": sig, "items": summaries}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+    return out_json
 
 
 def invoke_antigravity_service(method_name: str, payload: dict) -> dict:
@@ -477,7 +868,7 @@ def render_pdf_pages_to_jpegs(pdf_path: Path, pages: list, out_dir: Path) -> lis
                 str(pdf_path),
                 str(out_dir),
                 pages_csv,
-                "1450",
+                "1100",
             ],
             capture_output=True,
             text=True,
@@ -807,6 +1198,47 @@ Output JSON Schema:
 """
         return prompt_text, conv_title, temp_dir, question_text, None
 
+    if task_type == "parse_pdf_text":
+        pages_text = str(job_req.get("pagesText") or "").strip()
+        page_range_label = str(job_req.get("pageRangeLabel") or "")
+        if not pages_text:
+            return None, None, None, None, ("Missing pagesText for parse_pdf_text", 400)
+        conv_title = f"AI Reader Parse PDF Text ({page_range_label})"
+        prompt_text = f"""{guardrail} Do NOT call any tools at all.
+
+You are an expert multilingual editorial typesetter and reading tutor. The extracted PDF text below ({page_range_label}) may be in ANY language (English, Japanese, French, German, Spanish, Korean, Chinese, Italian, Portuguese, Russian, etc.).
+Extract ALL editorial articles/sections in exact reading order:
+1. Auto-detect each article's BCP-47 language code into "lang" (e.g. "en-GB", "en-US", "ja-JP", "fr-FR", "de-DE", "es-ES", "ko-KR", "zh-CN").
+2. Rejoin any soft line-break hyphenation and fix minor PDF extraction line wraps faithfully without altering or omitting body sentences.
+3. EXCLUDE advertisements, running page headers/footers, page numbers, subscription promos, and isolated chart axis labels. If the pages contain ONLY cover art, table of contents, or advertisements with no real editorial body prose, return {{"articles":[]}}.
+4. Preserve every sentence of each article VERBATIM in its ORIGINAL language inside "en" (regardless of language).
+5. Provide fluent, accurate Chinese sentence translations in "zh" (or a concise plain-Chinese note if already Chinese), a 2-3 sentence Chinese summary in "summary_zh", a fitting "category", 2-5 concise "tags", and 4-7 high-value "vocabulary" items ("phonetic", "meaning_zh", "economist_usage").
+6. Rate each article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner..5=Expert) with a concise Chinese reason (<=22 chars) in "difficulty_reason".
+
+Extracted PDF pages ({page_range_label}):
+{pages_text}
+
+Output JSON Schema:
+{{
+  "articles": [
+    {{
+      "lang": "string",
+      "category": "string",
+      "section": "string",
+      "title": "string",
+      "subtitle": "string",
+      "summary_zh": "string",
+      "difficulty": 3,
+      "difficulty_reason": "string",
+      "tags": [ "string" ],
+      "paragraphs": [ {{ "sentences": [ {{ "en": "string", "zh": "string" }} ] }} ],
+      "vocabulary": [ {{ "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" }} ]
+    }}
+  ]
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
     if task_type in ("parse_pdf", "scan_toc"):
         pdf_name = str(job_req.get("pdfName") or "").strip()
         pdf_b64 = str(job_req.get("pdfBase64") or "").strip()
@@ -1034,10 +1466,19 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
             return b""
         return self.rfile.read(length)
 
-    def _send_bytes(self, data: bytes, content_type: str, status: int = 200):
+    def _send_bytes(
+        self,
+        data: bytes,
+        content_type: str,
+        status: int = 200,
+        cache_control: str = "no-cache",
+        etag: str = "",
+    ):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache_control)
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if data:
@@ -1117,7 +1558,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/health" and method == "GET":
-                ag = get_antigravity_backend_status()
+                ag = get_antigravity_backend_status(non_blocking=True)
                 with STATE_LOCK:
                     cnt = len(ACTIVE_CLIENTS)
                 self._send_json(
@@ -1136,6 +1577,9 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/articles" and method == "GET":
+                if (query.get("summary") or [""])[0] == "1":
+                    self._send_json(get_shelf_index_json())
+                    return
                 files = sorted(
                     ARTICLES_DIR.glob("*.json"),
                     key=lambda f: f.stat().st_mtime,
@@ -1165,6 +1609,8 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "Invalid JSON object"}, 400)
                         return
                     fp.write_text(body_txt, encoding="utf-8")
+                    with STATE_LOCK:
+                        SHELF_INDEX_CACHE["signature"] = ""
                     self._send_json({"ok": True})
                     return
                 if method == "DELETE":
@@ -1172,6 +1618,8 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                         fp.unlink(missing_ok=True)
                     for wav in AUDIO_DIR.glob(f"{art_id}_*.wav"):
                         wav.unlink(missing_ok=True)
+                    with STATE_LOCK:
+                        SHELF_INDEX_CACHE["signature"] = ""
                     self._send_json({"ok": True})
                     return
 
@@ -1254,7 +1702,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/antigravity/status" and method == "GET":
                 force_ref = (query.get("refresh") or [""])[0] == "1"
-                ag = get_antigravity_backend_status(force_refresh=force_ref)
+                ag = get_antigravity_backend_status(force_refresh=force_ref, non_blocking=(not force_ref))
                 self._send_json(
                     {
                         "available": ag["available"],
@@ -1262,6 +1710,27 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                         "signedIn": ag["signedIn"],
                     }
                 )
+                return
+
+            if path == "/api/antigravity/warm" and method == "POST":
+                ag = get_antigravity_backend_status(non_blocking=True)
+                if ag["available"] and ag["mode"] == "agy_cli" and ag["agyPath"]:
+                    body_raw = self._read_body().decode("utf-8", errors="replace") or "{}"
+                    try:
+                        w_req = json.loads(body_raw)
+                    except Exception:
+                        w_req = {}
+                    w_model = str(w_req.get("model") or "flash")
+                    w_task = str(w_req.get("taskType") or "parse_pdf_text")
+                    w_fast = bool(w_req.get("fastParse", True))
+                    w_count = int(w_req.get("count") or 2)
+                    cli_m = resolve_agy_cli_model_for_task(w_model, w_task, w_fast)
+                    threading.Thread(
+                        target=ensure_standby_agy_workers,
+                        args=(ag["agyPath"], cli_m, w_count),
+                        daemon=True,
+                    ).start()
+                self._send_json({"ok": True})
                 return
 
             if path == "/api/antigravity/start" and method == "POST":
@@ -1290,10 +1759,13 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": err_pair[0]}, err_pair[1])
                     return
 
+                fast_mode = bool(job_req.get("fastParse", True))
+                cli_model = resolve_agy_cli_model_for_task(ag_model, task_type, fast_mode)
+
                 if ag["mode"] == "conversation_service":
                     create_payload = {
                         "title": conv_title,
-                        "model": ag_model,
+                        "model": cli_model,
                         "tags": ["ai-reading-companion"],
                         "prompt": [{"text": prompt_text}],
                     }
@@ -1320,60 +1792,47 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": True, "jobId": conv_id})
                     return
 
-                # Standalone Antigravity CLI (agy) headless streaming backend
-                cli_model = resolve_agy_cli_model(ag_model)
-                job_dir = temp_dir or (TMP_JOBS_DIR / job_uid)
-                job_dir.mkdir(parents=True, exist_ok=True)
-                stdin_file = job_dir / "stdin.jsonl"
-                stdout_file = job_dir / "stdout.jsonl"
-                stderr_file = job_dir / "stderr.log"
-                ndjson_line = (
-                    json.dumps(
-                        {"event": "user", "message": {"content": prompt_text}},
-                        ensure_ascii=False,
-                    )
-                    + "\n"
+                # Standalone Antigravity CLI (agy) warm persistent stream-json worker pool
+                if task_type in ("lookup_word", "rate_difficulty", "scan_toc"):
+                    max_turns = 8
+                elif task_type in ("parse_pdf_text", "parse_text", "parse_pdf"):
+                    max_turns = 3
+                else:
+                    max_turns = 1
+                prefer_fresh = max_turns == 1
+                worker = acquire_agy_worker(ag["agyPath"], cli_model, prefer_fresh=prefer_fresh)
+                final_prompt = (
+                    f"NEW INDEPENDENT TASK - completely ignore all previous turns and articles in this session.\n\n{prompt_text}"
+                    if worker.turns_used > 0
+                    else prompt_text
                 )
-                stdin_file.write_text(ndjson_line, encoding="utf-8")
-
-                fin = open(stdin_file, "rb")
-                fout = open(stdout_file, "wb")
-                ferr = open(stderr_file, "wb")
+                job_state = {
+                    "backend": "agy_cli_pool",
+                    "worker": worker,
+                    "cliModel": cli_model,
+                    "agyPath": ag["agyPath"],
+                    "maxTurns": max_turns,
+                    "partialParts": [],
+                    "turnDone": False,
+                    "eof": False,
+                    "resultStatus": "",
+                    "reply": "",
+                    "cliError": "",
+                    "taskType": task_type,
+                    "tempDir": temp_dir,
+                    "startedAt": time.monotonic(),
+                    "questionText": question_text,
+                }
                 try:
-                    proc = subprocess.Popen(
-                        [
-                            ag["agyPath"],
-                            "--input-format",
-                            "stream-json",
-                            "--output-format",
-                            "stream-json",
-                            "--model",
-                            cli_model,
-                            "--disable-slash-commands",
-                            "--print-timeout",
-                            "180s",
-                        ],
-                        cwd=str(ROOT_DIR),
-                        stdin=fin,
-                        stdout=fout,
-                        stderr=ferr,
-                    )
-                finally:
-                    fin.close()
-                    fout.close()
-                    ferr.close()
+                    worker.send_prompt(final_prompt, job_state)
+                except Exception:
+                    worker.dispose()
+                    worker = acquire_agy_worker(ag["agyPath"], cli_model, prefer_fresh=True)
+                    job_state["worker"] = worker
+                    worker.send_prompt(prompt_text, job_state)
 
                 with STATE_LOCK:
-                    ANTIGRAVITY_JOBS[job_uid] = {
-                        "backend": "agy_cli",
-                        "process": proc,
-                        "stdoutFile": stdout_file,
-                        "stderrFile": stderr_file,
-                        "taskType": task_type,
-                        "tempDir": job_dir,
-                        "startedAt": time.monotonic(),
-                        "questionText": question_text,
-                    }
+                    ANTIGRAVITY_JOBS[job_uid] = job_state
                 self._send_json({"ok": True, "jobId": job_uid})
                 return
 
@@ -1393,69 +1852,56 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                 reply = ""
                 cli_error = ""
 
-                if job["backend"] == "agy_cli":
-                    proc = job["process"]
+                if job["backend"] == "agy_cli_pool":
+                    worker = job["worker"]
                     elapsed = time.monotonic() - job["startedAt"]
-                    if proc.poll() is None:
+                    with worker.lock:
+                        turn_done = job["turnDone"]
+                        eof = job["eof"]
+                        partial_txt = "".join(job["partialParts"])
+                        result_status = job["resultStatus"]
+                        reply = job["reply"]
+                        cli_error = job["cliError"]
+                        stderr_tail = worker.stderr_tail
+
+                    if not turn_done and not eof and worker.is_alive():
                         if elapsed > 190:
-                            try:
-                                proc.kill()
-                            except Exception:
-                                pass
+                            worker.dispose()
                             if job["tempDir"] and Path(job["tempDir"]).exists():
                                 shutil.rmtree(job["tempDir"], ignore_errors=True)
                             with STATE_LOCK:
                                 ANTIGRAVITY_JOBS.pop(job_id, None)
                             self._send_json({"done": True, "ok": False, "error": "Antigravity CLI timed out"})
                             return
-                        partial_parts = []
-                        stdout_live = Path(job["stdoutFile"])
-                        if stdout_live.is_file():
-                            try:
-                                for ll in stdout_live.read_text(encoding="utf-8", errors="replace").splitlines():
-                                    if not ll.strip():
-                                        continue
-                                    try:
-                                        ev_live = json.loads(ll)
-                                        if ev_live.get("event") == "step_update":
-                                            su = ev_live.get("step_update") or {}
-                                            if su.get("step_type") == "agent_response" and su.get("text_delta"):
-                                                partial_parts.append(str(su["text_delta"]))
-                                    except Exception:
-                                        continue
-                            except Exception:
-                                pass
                         self._send_json(
                             {
                                 "done": False,
                                 "state": "RUN_STATE_RUNNING",
-                                "partialText": "".join(partial_parts),
+                                "partialText": partial_txt,
                             }
                         )
                         return
 
-                    result_status = ""
-                    stdout_f = Path(job["stdoutFile"])
-                    if stdout_f.is_file():
-                        for line in reversed(stdout_f.read_text(encoding="utf-8", errors="replace").splitlines()):
-                            if not line.strip():
-                                continue
-                            try:
-                                ev = json.loads(line)
-                                if ev.get("event") == "result":
-                                    ro = ev.get("result") or {}
-                                    result_status = str(ro.get("status") or "")
-                                    reply = str(ro.get("response") or "")
-                                    cli_error = str(ro.get("error") or "")
-                                    break
-                            except Exception:
-                                continue
+                    if not cli_error and stderr_tail.strip():
+                        cli_error = stderr_tail.strip()[:400]
 
-                    stderr_f = Path(job["stderrFile"])
-                    if not cli_error and stderr_f.is_file():
-                        err_raw = stderr_f.read_text(encoding="utf-8", errors="replace").strip()
-                        if err_raw:
-                            cli_error = err_raw[:400]
+                    with worker.lock:
+                        worker.active_job = None
+                    worker.turns_used += 1
+                    worker.last_used_mono = time.monotonic()
+                    if turn_done and result_status == "SUCCESS" and worker.is_alive() and worker.turns_used < job["maxTurns"]:
+                        with STATE_LOCK:
+                            worker.busy = False
+                    else:
+                        rec_model = job["cliModel"]
+                        rec_agy = job["agyPath"]
+                        worker.dispose()
+                        if job["maxTurns"] == 1 or rec_model.endswith("-low"):
+                            threading.Thread(
+                                target=ensure_standby_agy_workers,
+                                args=(rec_agy, rec_model, 1),
+                                daemon=True,
+                            ).start()
 
                     if job["tempDir"] and Path(job["tempDir"]).exists():
                         shutil.rmtree(job["tempDir"], ignore_errors=True)
@@ -1631,7 +2077,23 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Forbidden"}, 403)
                 return
             if candidate.is_file():
-                self._send_bytes(candidate.read_bytes(), mime_type_for(candidate), 200)
+                st = candidate.stat()
+                etag = f'W/"{st.st_size}-{st.st_mtime_ns}"'
+                is_immutable = rel.startswith("vendor/") or rel == "favicon.ico"
+                cache_hdr = "public, max-age=604800, immutable" if is_immutable else "no-cache"
+                if (self.headers.get("If-None-Match") or "").strip() == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", cache_hdr)
+                    self.end_headers()
+                    return
+                self._send_bytes(
+                    candidate.read_bytes(),
+                    mime_type_for(candidate),
+                    200,
+                    cache_control=cache_hdr,
+                    etag=etag,
+                )
             else:
                 self._send_json({"error": "Not found"}, 404)
         except Exception as exc:
@@ -1639,10 +2101,14 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
 
 
 def watchdog_loop():
-    """Shut down the server cleanly after all Reader browser tabs close."""
+    """Prune idle workers and shut down cleanly after all Reader browser tabs close."""
     global EMPTY_SINCE_MONO
+    tick = 0
     while True:
         time.sleep(1.0)
+        tick += 1
+        if tick % 15 == 0:
+            prune_idle_agy_workers()
         if not AUTO_SHUTDOWN or HTTP_SERVER is None:
             continue
         now = time.monotonic()
@@ -1676,17 +2142,15 @@ def watchdog_loop():
 
 def cleanup_resources():
     with STATE_LOCK:
-        for job in list(ANTIGRAVITY_JOBS.values()):
-            proc = job.get("process")
-            if proc and proc.poll() is None:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            td = job.get("tempDir")
-            if td and Path(td).exists():
-                shutil.rmtree(td, ignore_errors=True)
+        workers = list(AGY_WORKER_POOL)
+        jobs = list(ANTIGRAVITY_JOBS.values())
         ANTIGRAVITY_JOBS.clear()
+    for w in workers:
+        w.dispose()
+    for job in jobs:
+        td = job.get("tempDir")
+        if td and Path(td).exists():
+            shutil.rmtree(td, ignore_errors=True)
     if PID_FILE.is_file():
         try:
             if PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
@@ -1703,6 +2167,7 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 def main():
     global AUTO_SHUTDOWN, IDLE_GRACE_SECONDS, SERVER_PORT, HTTP_SERVER
     global PDFS_DIR, DATA_DIR, ARTICLES_DIR, AUDIO_DIR, TMP_JOBS_DIR, VOCAB_FILE, PID_FILE
+    global AUTH_CACHE_FILE, SHELF_INDEX_FILE
     parser = argparse.ArgumentParser(description="AI Reading Companion macOS/POSIX Server")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open-browser", action="store_true")
@@ -1722,6 +2187,8 @@ def main():
         TMP_JOBS_DIR = DATA_DIR / "tmp_jobs"
         VOCAB_FILE = DATA_DIR / "vocab.json"
         PID_FILE = DATA_DIR / "server.pid"
+        AUTH_CACHE_FILE = DATA_DIR / "agy_auth_cache.json"
+        SHELF_INDEX_FILE = DATA_DIR / "shelf_index.json"
         for _d in (DATA_DIR, ARTICLES_DIR, AUDIO_DIR, TMP_JOBS_DIR):
             _d.mkdir(parents=True, exist_ok=True)
         if not VOCAB_FILE.exists():
@@ -1741,8 +2208,7 @@ def main():
     signal.signal(signal.SIGTERM, _sig_handler)
     signal.signal(signal.SIGINT, _sig_handler)
 
-    if AUTO_SHUTDOWN:
-        threading.Thread(target=watchdog_loop, daemon=True).start()
+    threading.Thread(target=watchdog_loop, daemon=True).start()
 
     url = f"http://localhost:{SERVER_PORT}/"
     print("======================================================", flush=True)
@@ -1756,6 +2222,22 @@ def main():
 
     if args.open_browser:
         open_preferred_browser(url)
+
+    # Pre-warm Antigravity CLI status check & 1 standby fast worker AFTER socket is bound and browser opened
+    if not is_conversation_service_available():
+        boot_agy = find_agy_bin()
+        if boot_agy:
+            boot_cache = read_agy_auth_cache(boot_agy)
+            if boot_cache and boot_cache["signedIn"]:
+                threading.Thread(
+                    target=ensure_standby_agy_workers,
+                    args=(boot_agy, "gemini-helium-low", 1),
+                    daemon=True,
+                ).start()
+                if boot_cache["ageSec"] >= 300:
+                    start_async_agy_auth_check(boot_agy)
+            else:
+                start_async_agy_auth_check(boot_agy)
 
     try:
         HTTP_SERVER.serve_forever()

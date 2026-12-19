@@ -173,8 +173,8 @@ window.GeminiService = (function () {
       typeof options.pollIntervalMs === "number"
         ? options.pollIntervalMs
         : options.onStreamDelta
-        ? 320
-        : 750;
+        ? 180
+        : 250;
     let lastPartial = "";
     const deadline = Date.now() + 240000;
     while (Date.now() < deadline) {
@@ -512,7 +512,119 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
     return parsed.articles || [];
   }
 
-  async function parsePdfViaAntigravity({ pdfName, pdfBase64, pages, pageRangeLabel }) {
+  // Fast text-layer PDF page parser for Gemini API (zero image upload overhead)
+  async function parseEconomistPagesText(pagesText, pageRangeLabel) {
+    const s = ensureApiKey();
+    const systemPrompt = `You are an expert multilingual editorial typesetter and reading tutor. The extracted PDF text below (${pageRangeLabel}) may be in ANY language.
+Extract ALL editorial articles/sections in exact reading order:
+1. Auto-detect each article's BCP-47 language code into "lang".
+2. Rejoin soft hyphenation and minor PDF line wraps without altering or skipping body sentences.
+3. EXCLUDE advertisements, running headers/footers, page numbers, subscription promos, and isolated chart labels. If only cover/TOC/ads appear, return {"articles":[]}.
+4. Preserve every sentence VERBATIM in its ORIGINAL language inside "en".
+5. Provide fluent Chinese sentence translations in "zh", 2-3 sentence Chinese "summary_zh", "category", 2-5 "tags", "difficulty" (1-5), "difficulty_reason" (<=22 chars Chinese), and 4-7 key "vocabulary" items.`;
+
+    const articleSchema = {
+      type: "OBJECT",
+      properties: {
+        articles: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              lang: { type: "STRING" },
+              category: { type: "STRING" },
+              section: { type: "STRING" },
+              title: { type: "STRING" },
+              subtitle: { type: "STRING" },
+              summary_zh: { type: "STRING" },
+              difficulty: { type: "INTEGER" },
+              difficulty_reason: { type: "STRING" },
+              tags: { type: "ARRAY", items: { type: "STRING" } },
+              paragraphs: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    sentences: {
+                      type: "ARRAY",
+                      items: {
+                        type: "OBJECT",
+                        properties: { en: { type: "STRING" }, zh: { type: "STRING" } },
+                        required: ["en", "zh"],
+                      },
+                    },
+                  },
+                  required: ["sentences"],
+                },
+              },
+              vocabulary: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    word: { type: "STRING" },
+                    phonetic: { type: "STRING" },
+                    meaning_zh: { type: "STRING" },
+                    economist_usage: { type: "STRING" },
+                  },
+                  required: ["word", "phonetic", "meaning_zh", "economist_usage"],
+                },
+              },
+            },
+            required: ["lang", "category", "section", "title", "subtitle", "summary_zh", "difficulty", "difficulty_reason", "paragraphs", "vocabulary"],
+          },
+        },
+      },
+      required: ["articles"],
+    };
+
+    const data = await callGenerateContent(s.parseModel, {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: `Extracted PDF pages (${pageRangeLabel}):\n\n${pagesText}` }],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: articleSchema,
+        temperature: 0.15,
+        maxOutputTokens: 32768,
+      },
+    });
+    const parsed = JSON.parse(extractTextFromResponse(data));
+    return parsed.articles || [];
+  }
+
+  function warmAntigravityWorkers({ taskType = "parse_pdf_text", count = 2, fastParse = true } = {}) {
+    if (!isUsingAntigravity()) return;
+    const s = getSettings();
+    fetch("/api/antigravity/warm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: s.antigravityModel || "flash",
+        taskType,
+        count,
+        fastParse,
+      }),
+    }).catch(() => {});
+  }
+
+  async function parsePdfTextViaAntigravity({ pagesText, pageRangeLabel, fastParse = true }) {
+    const s = getSettings();
+    const res = await runAntigravityJob({
+      taskType: "parse_pdf_text",
+      model: s.antigravityModel || "flash",
+      pagesText: pagesText || "",
+      pageRangeLabel: pageRangeLabel || "",
+      fastParse,
+    });
+    return (res && res.articles) || [];
+  }
+
+  async function parsePdfViaAntigravity({ pdfName, pdfBase64, pages, pageRangeLabel, fastParse = true }) {
     const s = getSettings();
     const res = await runAntigravityJob({
       taskType: "parse_pdf",
@@ -521,6 +633,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
       pdfBase64: pdfBase64 || "",
       pages: pages || [],
       pageRangeLabel: pageRangeLabel || "",
+      fastParse,
     });
     return (res && res.articles) || [];
   }
@@ -536,7 +649,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
   }
 
   // Parse raw plain text in any language pasted by user via Gemini or Antigravity
-  async function parseRawTextArticle(rawText, customTitle = "") {
+  async function parseRawTextArticle(rawText, customTitle = "", options = {}) {
     if (isUsingAntigravity()) {
       const s = getSettings();
       return runAntigravityJob({
@@ -544,6 +657,7 @@ Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL e
         model: s.antigravityModel || "flash",
         rawText,
         customTitle,
+        fastParse: options.fastParse !== false,
       });
     }
     const s = ensureApiKey();
@@ -1187,7 +1301,7 @@ Evaluate grammar, collocation accuracy, register, and target-word usage:
           sentence,
           lang,
         },
-        { pollIntervalMs: 320 }
+        { pollIntervalMs: 220 }
       );
     } else {
       const s = ensureApiKey();
@@ -1245,8 +1359,11 @@ Return concise fields:
     testConnection,
     scanTableOfContents,
     scanTocViaAntigravity,
+    warmAntigravityWorkers,
     parseEconomistPages,
+    parseEconomistPagesText,
     parsePdfViaAntigravity,
+    parsePdfTextViaAntigravity,
     parseRawTextArticle,
     rateArticleDifficulty,
     synthesizeSpeech,
