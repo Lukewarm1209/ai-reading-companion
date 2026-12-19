@@ -169,6 +169,20 @@ Invoke-TestCase "TC-004" "Required runtime, vendor, and icon assets present" {
         $full = Join-Path $RootDir $rel
         Assert-True ((Test-Path $full -PathType Leaf) -and (Get-Item $full).Length -gt 0) "Missing or empty asset: $rel"
     }
+    Add-Type -AssemblyName System.Drawing
+    $icoFull = Join-Path $RootDir "assets\ai-reader.ico"
+    foreach ($sz in @(16, 32, 48, 256)) {
+        $ic = $null
+        $bm = $null
+        try {
+            $ic = New-Object System.Drawing.Icon($icoFull, $sz, $sz)
+            $bm = $ic.ToBitmap()
+            Assert-True ($bm.Width -gt 0 -and $bm.Height -gt 0) "Decoded empty bitmap for ai-reader.ico at ${sz}px"
+        } finally {
+            if ($bm) { $bm.Dispose() }
+            if ($ic) { $ic.Dispose() }
+        }
+    }
 }
 
 Invoke-TestCase "TC-005" "Portability check (zero hardcoded C:\workspace paths in runtime source)" {

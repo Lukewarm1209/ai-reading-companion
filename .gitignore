@@ -5,6 +5,7 @@ data/
 # OS, shortcut, macOS app bundle, and editor artifacts
 *.lnk
 *.app/
+assets/.icon-cache/
 .DS_Store
 Thumbs.db
 *.log
