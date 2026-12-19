@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 Add-Type -AssemblyName System.Speech
 Add-Type -AssemblyName System.Web.Extensions
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
@@ -372,6 +373,200 @@ function Send-Bytes($Response, [byte[]]$Bytes, [string]$ContentType, [int]$Statu
 function Send-Json($Response, [string]$JsonText, [int]$StatusCode = 200) {
     $bytes = $Utf8NoBom.GetBytes($JsonText)
     Send-Bytes -Response $Response -Bytes $bytes -ContentType "application/json; charset=utf-8" -StatusCode $StatusCode
+}
+
+function Extract-ReadableHtmlContent([string]$RawHtml) {
+    if ([string]::IsNullOrWhiteSpace($RawHtml)) {
+        return @{ title = ""; text = "" }
+    }
+    $title = ""
+    if ($RawHtml -match '(?is)<title[^>]*>(.*?)</title>') {
+        $title = [System.Net.WebUtility]::HtmlDecode(($Matches[1] -replace '<[^>]+>', '' -replace '\s+', ' ')).Trim()
+    }
+    if (-not $title -and ($RawHtml -match '(?is)<h1[^>]*>(.*?)</h1>')) {
+        $title = [System.Net.WebUtility]::HtmlDecode(($Matches[1] -replace '<[^>]+>', '' -replace '\s+', ' ')).Trim()
+    }
+
+    # Strip non-content elements first
+    $cleaned = $RawHtml -replace '(?is)<!--.*?-->', ' '
+    $cleaned = $cleaned -replace '(?is)<(script|style|noscript|svg|iframe|form|nav|footer|aside)[^>]*>.*?</\1>', ' '
+
+    # Prefer <article> or <main> body when substantial
+    $bodyPart = $cleaned
+    if ($cleaned -match '(?is)<article[^>]*>(.*?)</article>') {
+        $cand = $Matches[1]
+        if (($cand -replace '<[^>]+>', '').Trim().Length -ge 260) {
+            $bodyPart = $cand
+        }
+    } elseif ($cleaned -match '(?is)<main[^>]*>(.*?)</main>') {
+        $cand = $Matches[1]
+        if (($cand -replace '<[^>]+>', '').Trim().Length -ge 260) {
+            $bodyPart = $cand
+        }
+    } elseif ($cleaned -match '(?is)<body[^>]*>(.*?)</body>') {
+        $bodyPart = $Matches[1]
+    }
+
+    $withBreaks = $bodyPart -replace '(?is)<\s*br\s*/?\s*>', "`n"
+    $withBreaks = $withBreaks -replace '(?is)</\s*(p|div|section|article|li|blockquote|h[1-6]|tr)\s*>', "`n`n"
+    $noTags = $withBreaks -replace '(?is)<[^>]+>', ' '
+    $decoded = [System.Net.WebUtility]::HtmlDecode($noTags)
+
+    $paras = New-Object System.Collections.Generic.List[string]
+    foreach ($rawLine in ($decoded -split "\r?\n")) {
+        $line = ($rawLine -replace '[\t ]+', ' ').Trim()
+        if ($line.Length -ge 2) {
+            $paras.Add($line)
+        }
+    }
+    return @{
+        title = $title
+        text = ($paras -join "`n`n").Trim()
+    }
+}
+
+function Test-BlockedFetchHost([string]$HostName) {
+    $h = ($HostName.Trim().ToLowerInvariant() -replace '^\[|\]$', '')
+    if (-not $h) { return $true }
+    if ($h -in @("localhost", "0.0.0.0", "::1")) { return $true }
+    if ($h -match '^127\.' -or $h -match '^10\.' -or $h -match '^192\.168\.' -or $h -match '^169\.254\.' -or $h -match '^0\.') { return $true }
+    if ($h -match '^172\.(1[6-9]|2[0-9]|3[0-1])\.') { return $true }
+    if ($h -match '^fe80:' -or $h -match '^fc00:' -or $h -match '^fd00:') { return $true }
+    return $false
+}
+
+function Parse-EpubArchiveBytes([byte[]]$EpubBytes) {
+    $ms = New-Object System.IO.MemoryStream(,$EpubBytes)
+    $zip = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Read)
+    try {
+        $entryMap = @{}
+        foreach ($ent in $zip.Entries) {
+            $normKey = ($ent.FullName -replace '\\', '/').TrimStart('/')
+            $entryMap[$normKey.ToLowerInvariant()] = $ent
+        }
+
+        $opfPath = ""
+        if ($entryMap.ContainsKey("meta-inf/container.xml")) {
+            $sr = New-Object System.IO.StreamReader($entryMap["meta-inf/container.xml"].Open(), $Utf8NoBom)
+            $containerXml = $sr.ReadToEnd()
+            $sr.Close()
+            if ($containerXml -match 'full-path\s*=\s*"([^"]+\.opf)"') {
+                $opfPath = ($Matches[1] -replace '\\', '/').TrimStart('/')
+            }
+        }
+        if (-not $opfPath) {
+            foreach ($ent in $zip.Entries) {
+                if ($ent.FullName -match '\.opf$') {
+                    $opfPath = ($ent.FullName -replace '\\', '/').TrimStart('/')
+                    break
+                }
+            }
+        }
+        if (-not $opfPath -or -not $entryMap.ContainsKey($opfPath.ToLowerInvariant())) {
+            throw "Invalid EPUB archive: package .opf manifest not found"
+        }
+
+        $opfEntry = $entryMap[$opfPath.ToLowerInvariant()]
+        $srOpf = New-Object System.IO.StreamReader($opfEntry.Open(), $Utf8NoBom)
+        $opfText = $srOpf.ReadToEnd()
+        $srOpf.Close()
+
+        $opfDir = ""
+        $lastSlash = $opfPath.LastIndexOf('/')
+        if ($lastSlash -ge 0) {
+            $opfDir = $opfPath.Substring(0, $lastSlash + 1)
+        }
+
+        [xml]$opfDoc = $opfText
+        $bookTitle = ""
+        $titleNode = $opfDoc.SelectSingleNode("//*[local-name()='title']")
+        if ($titleNode -and $titleNode.InnerText) { $bookTitle = [string]$titleNode.InnerText.Trim() }
+        $bookCreator = ""
+        $creatorNode = $opfDoc.SelectSingleNode("//*[local-name()='creator']")
+        if ($creatorNode -and $creatorNode.InnerText) { $bookCreator = [string]$creatorNode.InnerText.Trim() }
+        $bookLang = ""
+        $langNode = $opfDoc.SelectSingleNode("//*[local-name()='language']")
+        if ($langNode -and $langNode.InnerText) { $bookLang = [string]$langNode.InnerText.Trim() }
+
+        $manifestHref = @{}
+        foreach ($item in $opfDoc.SelectNodes("//*[local-name()='manifest']/*[local-name()='item']")) {
+            $idAttr = [string]$item.GetAttribute("id")
+            $hrefAttr = [string]$item.GetAttribute("href")
+            $mediaAttr = [string]$item.GetAttribute("media-type")
+            if (-not $idAttr -or -not $hrefAttr) { continue }
+            $cleanHref = [System.Uri]::UnescapeDataString(($hrefAttr -split '#')[0])
+            if ($mediaAttr -match 'html|xml' -or $cleanHref -match '\.(xhtml|html|htm)$') {
+                # Resolve relative href against opfDir
+                $combined = ($opfDir + $cleanHref) -replace '\\', '/'
+                $parts = New-Object System.Collections.Generic.List[string]
+                foreach ($seg in ($combined -split '/')) {
+                    if (-not $seg -or $seg -eq ".") { continue }
+                    if ($seg -eq "..") {
+                        if ($parts.Count -gt 0) { $parts.RemoveAt($parts.Count - 1) }
+                    } else {
+                        $parts.Add($seg)
+                    }
+                }
+                $manifestHref[$idAttr] = ($parts -join '/')
+            }
+        }
+
+        $orderedPaths = New-Object System.Collections.Generic.List[string]
+        foreach ($iref in $opfDoc.SelectNodes("//*[local-name()='spine']/*[local-name()='itemref']")) {
+            $idref = [string]$iref.GetAttribute("idref")
+            if ($idref -and $manifestHref.ContainsKey($idref)) {
+                $p = $manifestHref[$idref]
+                if (-not $orderedPaths.Contains($p)) { $orderedPaths.Add($p) }
+            }
+        }
+        if ($orderedPaths.Count -eq 0) {
+            foreach ($v in $manifestHref.Values) {
+                if (-not $orderedPaths.Contains($v)) { $orderedPaths.Add($v) }
+            }
+        }
+
+        # Use strongly typed List[Hashtable] so JavaScriptSerializer never encounters PSObject wrappers
+        $chapters = New-Object 'System.Collections.Generic.List[System.Collections.Hashtable]'
+        $chapIdx = 1
+        foreach ($relP in $orderedPaths) {
+            $keyLower = $relP.ToLowerInvariant()
+            if (-not $entryMap.ContainsKey($keyLower)) { continue }
+            $cEnt = $entryMap[$keyLower]
+            $srChap = New-Object System.IO.StreamReader($cEnt.Open(), $Utf8NoBom)
+            $chapHtml = $srChap.ReadToEnd()
+            $srChap.Close()
+
+            $extracted = Extract-ReadableHtmlContent $chapHtml
+            $txt = [string]$extracted.text
+            if ($txt.Length -lt 40) { continue }
+            $cTitle = [string]$extracted.title
+            if (-not $cTitle -or $cTitle -eq $bookTitle) {
+                $firstLine = ($txt -split "\r?\n")[0].Trim()
+                $cTitle = if ($firstLine.Length -gt 0 -and $firstLine.Length -le 80) { $firstLine } else { "Chapter $chapIdx" }
+            }
+            $preview = if ($txt.Length -gt 140) { $txt.Substring(0, 140) + "..." } else { $txt }
+            $chapters.Add(@{
+                index = [int]$chapIdx
+                title = [string]$cTitle
+                charCount = [int]$txt.Length
+                preview = [string]$preview
+                text = [string]$txt
+            })
+            $chapIdx++
+            if ($chapters.Count -ge 80) { break }
+        }
+
+        return @{
+            ok = $true
+            bookTitle = [string]($(if ($bookTitle) { $bookTitle } else { "Imported EPUB" }))
+            creator = [string]$bookCreator
+            lang = [string]$bookLang
+            chapters = [object[]]$chapters.ToArray()
+        }
+    } finally {
+        $zip.Dispose()
+        $ms.Dispose()
+    }
 }
 
 function Get-MimeType([string]$FilePath) {
@@ -1019,6 +1214,115 @@ Output JSON Schema:
 }
 "@
                     }
+                } elseif ($taskType -eq "eval_pronunciation") {
+                    $targetSentence = [string](Get-DictValue $jobReq "targetSentence" "")
+                    $artLang = [string](Get-DictValue $jobReq "lang" "en-GB")
+                    $b64Audio = [string](Get-DictValue $jobReq "audioWavBase64" "")
+                    if ([string]::IsNullOrWhiteSpace($b64Audio) -or [string]::IsNullOrWhiteSpace($targetSentence)) {
+                        Send-Json $Res '{"ok":false,"error":"Missing targetSentence or audioWavBase64"}' 400
+                        continue
+                    }
+                    $tempDir = Join-Path $TmpJobsDir $jobUid
+                    New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+                    $wavPath = Join-Path $tempDir "shadowing.wav"
+                    [System.IO.File]::WriteAllBytes($wavPath, [Convert]::FromBase64String($b64Audio))
+                    $convTitle = "AI Reader Shadowing Eval"
+                    $promptText = @"
+$guardrail Call ONLY $readToolName on this exact audio file path: $wavPath
+
+You are a native-level multilingual pronunciation and prosody coach (target language: $artLang).
+Listen carefully to the learner's recorded shadowing audio at $wavPath and compare it against the target sentence below:
+
+Target sentence ($artLang):
+"$targetSentence"
+
+Evaluate:
+1. "overall_score": integer 1 to 5 stars
+2. "accuracy_pct": integer 0 to 100
+3. "transcript_heard": what the learner actually said in the recording
+4. "prosody_feedback_zh": concise Chinese coaching on rhythm, word stress, linking/liaison, pitch accent, or intonation
+5. "word_tips": array of up to 4 specific words/phrases needing improvement (empty array if pronunciation was spot-on)
+6. "encouragement_zh": warm 1-sentence Chinese encouragement
+
+Output JSON Schema:
+{
+  "overall_score": 4,
+  "accuracy_pct": 88,
+  "transcript_heard": "string",
+  "prosody_feedback_zh": "string",
+  "word_tips": [ { "word": "string", "issue_zh": "string", "tip_zh": "string" } ],
+  "encouragement_zh": "string"
+}
+"@
+                } elseif ($taskType -eq "generate_quiz") {
+                    $article = Get-DictValue $jobReq "article" @{}
+                    $artTitle = [string](Get-DictValue $article "title" "")
+                    $artLang = [string](Get-DictValue $article "lang" "en-GB")
+                    $paras = Get-DictValue $article "paragraphs" @()
+                    $fullBuilder = New-Object System.Text.StringBuilder
+                    foreach ($p in $paras) {
+                        $sTexts = @()
+                        foreach ($st in (Get-DictValue $p "sentences" @())) {
+                            $sTexts += [string](Get-DictValue $st "en" "")
+                        }
+                        [void]$fullBuilder.AppendLine(($sTexts -join " "))
+                    }
+                    $convTitle = "AI Reader Quiz · $artTitle"
+                    $promptText = @"
+$guardrail Do NOT call any tools at all.
+
+You are an active-recall reading comprehension designer. Create 3 insightful multiple-choice questions (4 options each, 0-based "answer_index") for the article below (language: $artLang):
+- Question 1: Core thesis / main argument
+- Question 2: Implicit logic, author's tone, or cause-and-effect detail
+- Question 3: Contextual meaning of a key phrase or syntactic nuance from the text
+
+Write questions, options, and explanations clearly in Chinese (quoting target-language phrases where helpful).
+
+Article Title: $artTitle
+Article Text:
+$($fullBuilder.ToString().Trim())
+
+Output JSON Schema:
+{
+  "questions": [
+    {
+      "question_zh": "string",
+      "options": [ "string", "string", "string", "string" ],
+      "answer_index": 0,
+      "explanation_zh": "string"
+    }
+  ]
+}
+"@
+                } elseif ($taskType -eq "grade_writing") {
+                    $artTitle = [string](Get-DictValue $jobReq "articleTitle" "")
+                    $artLang = [string](Get-DictValue $jobReq "lang" "en-GB")
+                    $targetWords = @((Get-DictValue $jobReq "targetWords" @()) | ForEach-Object { [string]$_ })
+                    $userSentences = [string](Get-DictValue $jobReq "userSentences" "")
+                    $wordsJoined = ($targetWords -join ", ")
+                    $convTitle = "AI Reader Grade Writing"
+                    $promptText = @"
+$guardrail Do NOT call any tools at all.
+
+You are a native-level writing tutor for language $artLang. The learner just studied the article "$artTitle" and wrote the following practice sentence(s) attempting to use target expressions [$wordsJoined]:
+
+Learner's writing:
+"$userSentences"
+
+Evaluate grammar, collocation accuracy, register, and target-word usage:
+1. "score": integer 1 to 5 stars
+2. "corrected_text": grammatically corrected version in $artLang (preserving the learner's intended meaning)
+3. "native_polish": an elevated, idiomatic editorial-grade rewrite in $artLang
+4. "feedback_markdown": concise Chinese Markdown explanation of strengths, corrections, and why the polished version sounds more idiomatic
+
+Output JSON Schema:
+{
+  "score": 4,
+  "corrected_text": "string",
+  "native_polish": "string",
+  "feedback_markdown": "string"
+}
+"@
                 } else {
                     Send-Json $Res '{"ok":false,"error":"Unsupported taskType"}' 400
                     continue
@@ -1113,7 +1417,32 @@ Output JSON Schema:
                             Send-Json $Res '{"done":true,"ok":false,"error":"Antigravity CLI timed out"}'
                             continue
                         }
-                        Send-Json $Res '{"done":false,"state":"RUN_STATE_RUNNING"}'
+                        # Extract live streaming text_delta tokens accumulated so far
+                        $partialBuilder = New-Object System.Text.StringBuilder
+                        if (Test-Path $job.stdoutFile) {
+                            try {
+                                $liveLines = Read-LinesShared $job.stdoutFile
+                                foreach ($ll in $liveLines) {
+                                    if ([string]::IsNullOrWhiteSpace($ll)) { continue }
+                                    try {
+                                        $evLive = $JsonSerializer.DeserializeObject($ll)
+                                        if ($evLive -and [string](Get-DictValue $evLive "event" "") -eq "step_update") {
+                                            $su = Get-DictValue $evLive "step_update" @{}
+                                            if ([string](Get-DictValue $su "step_type" "") -eq "agent_response") {
+                                                $delta = [string](Get-DictValue $su "text_delta" "")
+                                                if ($delta) { [void]$partialBuilder.Append($delta) }
+                                            }
+                                        }
+                                    } catch {}
+                                }
+                            } catch {}
+                        }
+                        $pollPayload = (@{
+                            done = $false
+                            state = "RUN_STATE_RUNNING"
+                            partialText = $partialBuilder.ToString()
+                        } | ConvertTo-Json -Compress)
+                        Send-Json $Res $pollPayload
                         continue
                     }
 
@@ -1179,7 +1508,12 @@ Output JSON Schema:
                     )
 
                     if (-not $isDone) {
-                        Send-Json $Res ("{`"done`":false,`"state`":`"$runState`"}")
+                        $pollPayload = (@{
+                            done = $false
+                            state = $runState
+                            partialText = $reply
+                        } | ConvertTo-Json -Compress)
+                        Send-Json $Res $pollPayload
                         continue
                     }
 
@@ -1212,6 +1546,87 @@ Output JSON Schema:
                     Send-Json $Res ("{`"done`":true,`"ok`":true,`"result`":$wrapped}")
                 } else {
                     Send-Json $Res '{"done":true,"ok":false,"error":"Antigravity 未返回有效解析结果"}'
+                }
+                continue
+            }
+
+            if ($Path -eq "/api/fetch-url" -and $Method -eq "POST") {
+                $bodyBytes = Read-RequestBytes $Req
+                $reqObj = $JsonSerializer.DeserializeObject($Utf8NoBom.GetString($bodyBytes))
+                $targetUrl = ([string](Get-DictValue $reqObj "url" "")).Trim()
+                $uriObj = $null
+                if (-not [System.Uri]::TryCreate($targetUrl, [System.UriKind]::Absolute, [ref]$uriObj)) {
+                    Send-Json $Res '{"ok":false,"error":"Invalid URL format"}' 400
+                    continue
+                }
+                if ($uriObj.Scheme -notin @("http", "https")) {
+                    Send-Json $Res '{"ok":false,"error":"Only http:// and https:// URLs are supported"}' 400
+                    continue
+                }
+                if (Test-BlockedFetchHost $uriObj.Host) {
+                    Send-Json $Res '{"ok":false,"error":"Local or private network URLs are not allowed"}' 400
+                    continue
+                }
+
+                try {
+                    $wReq = [System.Net.HttpWebRequest]::Create($uriObj)
+                    $wReq.Method = "GET"
+                    $wReq.Timeout = 25000
+                    $wReq.ReadWriteTimeout = 25000
+                    $wReq.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                    $wReq.Accept = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8"
+                    $wReq.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+                    if ($env:HTTPS_PROXY -and $uriObj.Scheme -eq "https") {
+                        $wReq.Proxy = New-Object System.Net.WebProxy($env:HTTPS_PROXY)
+                    } elseif ($env:HTTP_PROXY) {
+                        $wReq.Proxy = New-Object System.Net.WebProxy($env:HTTP_PROXY)
+                    }
+
+                    $wRes = [System.Net.HttpWebResponse]$wReq.GetResponse()
+                    $msOut = New-Object System.IO.MemoryStream
+                    $wRes.GetResponseStream().CopyTo($msOut)
+                    $rawBytes = $msOut.ToArray()
+                    $ctHeader = [string]$wRes.ContentType
+                    $msOut.Dispose()
+                    $wRes.Close()
+
+                    $enc = $Utf8NoBom
+                    if ($ctHeader -match 'charset=([A-Za-z0-9_\-]+)') {
+                        try { $enc = [System.Text.Encoding]::GetEncoding($Matches[1]) } catch { $enc = $Utf8NoBom }
+                    }
+                    $rawHtml = $enc.GetString($rawBytes)
+                    $extracted = Extract-ReadableHtmlContent $rawHtml
+                    if ([string]::IsNullOrWhiteSpace($extracted.text) -or $extracted.text.Length -lt 60) {
+                        Send-Json $Res '{"ok":false,"error":"Could not extract sufficient article text from this web page (it may require JavaScript login)"}' 422
+                        continue
+                    }
+                    $outPayload = (@{
+                        ok = $true
+                        url = [string]$uriObj.AbsoluteUri
+                        domain = [string]$uriObj.Host
+                        title = [string]$extracted.title
+                        text = [string]$extracted.text
+                    } | ConvertTo-Json -Depth 5 -Compress)
+                    Send-Json $Res $outPayload
+                } catch {
+                    $fetchErr = ($_.Exception.Message -replace '\\', '\\\\' -replace '"', '\"' -replace "`r|`n", " ")
+                    Send-Json $Res "{`"ok`":false,`"error`":`"Failed to fetch URL: $fetchErr`"}" 502
+                }
+                continue
+            }
+
+            if ($Path -eq "/api/parse-epub" -and $Method -eq "POST") {
+                $epubBytes = Read-RequestBytes $Req
+                if (-not $epubBytes -or $epubBytes.Length -lt 64) {
+                    Send-Json $Res '{"ok":false,"error":"Empty or invalid EPUB payload"}' 400
+                    continue
+                }
+                try {
+                    $parsedEpub = Parse-EpubArchiveBytes $epubBytes
+                    Send-Json $Res ($parsedEpub | ConvertTo-Json -Depth 6 -Compress)
+                } catch {
+                    $epErr = ($_.Exception.Message -replace '\\', '\\\\' -replace '"', '\"' -replace "`r|`n", " ")
+                    Send-Json $Res "{`"ok`":false,`"error`":`"Failed to parse EPUB: $epErr`"}" 400
                 }
                 continue
             }

@@ -28,8 +28,8 @@
       <button id="btnOpenExternal" class="btn btn-outline" title="在系统 Chrome/Edge 浏览器中打开以获得扬声器声音与麦克风权限">
         <span>🌐 在系统浏览器打开</span>
       </button>
-      <button id="btnImportPdf" class="btn btn-primary" title="导入本地多语种 PDF 或粘贴文章">
-        <span>＋ 导入 PDF 刊物</span>
+      <button id="btnImportPdf" class="btn btn-primary" title="导入本地多语种 PDF、网页链接、EPUB 电子书或粘贴文章">
+        <span>＋ 导入刊物 / 网页 / EPUB</span>
       </button>
       <button id="btnVocabDrawer" class="btn btn-ghost" title="查看收藏的生词与句型">
         <span>📓 生词本</span>
@@ -127,6 +127,7 @@
               <select id="shelfStatusSelect">
                 <option value="ALL">全部状态</option>
                 <option value="unread">未精读</option>
+                <option value="reading">📖 阅读中 (有进度)</option>
                 <option value="done">✓ 已精读</option>
                 <option value="notes">💬 含问答笔记</option>
               </select>
@@ -179,12 +180,18 @@
         </div>
 
         <div class="player-options">
-          <label class="speed-label" title="选择朗读引擎（推荐免Key无限英音，或在Gemini超额时自动平滑切换）">
+          <label class="speed-label" title="选择朗读引擎（推荐免Key无限多语种朗读，或在Gemini超额时自动平滑切换）">
             <span>语音</span>
             <select id="selectTtsEngine">
               <option value="browser" selected>免Key多语种自然朗读 (推荐Edge)</option>
               <option value="auto">智能 (Gemini按段 / 超额免Key多语种)</option>
               <option value="gemini">仅用 Gemini TTS (多语种按段)</option>
+            </select>
+          </label>
+          <label class="speed-label" id="browserVoiceWrap" title="为当前文章语种选择专属浏览器声线（按语种自动记忆）">
+            <span>声线</span>
+            <select id="selectBrowserVoice">
+              <option value="">自动优选</option>
             </select>
           </label>
           <label class="speed-label" title="朗读播放倍速">
@@ -198,6 +205,9 @@
             </select>
           </label>
           <button id="btnToggleZh" class="chip-toggle" title="显示或隐藏逐句中文译文">译 双语对照</button>
+          <button id="btnTogglePdfOrigin" class="chip-toggle hidden" title="对照查看原刊 PDF 页面、插图与数据图表">📄 原刊版面</button>
+          <button id="btnPracticeModal" class="chip-toggle" title="阅读理解快测与核心词造句 AI 批改">🎯 读后巩固</button>
+          <button id="btnExportArticleGuide" class="chip-toggle" title="导出本文完整双语精读讲义 (.md)">📤 导出讲义</button>
           <button id="btnToggleArticleDone" class="chip-toggle" title="标记本文已精读完成">✓ 标为已学</button>
           <button id="btnPrevArticle" class="icon-btn" title="切换上一篇文章">◀</button>
           <button id="btnNextArticle" class="icon-btn" title="切换下一篇文章">▶</button>
@@ -226,7 +236,10 @@
       <div class="anchor-card" id="anchorCard">
         <div class="anchor-header">
           <span class="anchor-tag">📍 当前锚定句 <span id="anchorIndexLabel">#1</span></span>
-          <button id="btnPlayAnchor" class="btn-mini" title="用 Gemini TTS 单独朗读此句">🔊 读此句</button>
+          <div class="anchor-header-btns">
+            <button id="btnPlayAnchor" class="btn-mini" title="单独朗读当前锚定句">🔊 读此句</button>
+            <button id="btnToggleShadowing" class="btn-mini" title="录音跟读对比并调用 AI 纠音评分">🎤 跟读评测</button>
+          </div>
         </div>
         <div id="anchorSentenceText" class="anchor-text">点击左侧任意原语句子即可锚定提问上下文</div>
         <div id="selectedPhraseRow" class="selected-phrase-row hidden">
@@ -238,6 +251,18 @@
           <button class="quick-chip" data-mode="grammar">📐 语法主干与从句拆解</button>
           <button class="quick-chip" data-mode="meaning">🌍 句意与背景深读</button>
           <button class="quick-chip" data-mode="vocab">✍️ 地道词汇与仿写</button>
+        </div>
+
+        <!-- AI Shadowing & Pronunciation Studio -->
+        <div id="shadowingPanel" class="shadowing-panel hidden">
+          <div class="shadowing-controls">
+            <button type="button" id="btnShadowRecord" class="btn btn-primary btn-sm">🎙️ 开始跟读</button>
+            <button type="button" id="btnShadowPlayOrig" class="btn btn-outline btn-sm">🔊 原音</button>
+            <button type="button" id="btnShadowPlayMine" class="btn btn-outline btn-sm" disabled>🗣️ 我的录音</button>
+            <button type="button" id="btnShadowAiEval" class="btn btn-outline btn-sm" disabled>✨ AI 纠音评分</button>
+          </div>
+          <div id="shadowStatusHint" class="muted-small">点击「开始跟读」朗读上方锚定句，录完可对比原音并由 AI 逐词纠音打分</div>
+          <div id="shadowEvalResult" class="shadow-eval-card hidden"></div>
         </div>
       </div>
 
@@ -284,19 +309,36 @@
     <button data-sel-action="vocab">💡 问语境词义</button>
     <button data-sel-action="speak">🔊 发音</button>
     <button data-sel-action="save">⭐ 存生词本</button>
+    <span class="sel-divider"></span>
+    <button data-sel-action="hl-yellow" title="黄色高亮标记本句">🟡</button>
+    <button data-sel-action="hl-green" title="绿色高亮标记本句">🟢</button>
+    <button data-sel-action="hl-red" title="红色重点标记本句">🔴</button>
+    <button data-sel-action="note" title="为本句添加或编辑个人精读批注">📝 批注</button>
+  </div>
+
+  <!-- Floating In-Text Saved Vocabulary Popover -->
+  <div id="vocabHitPopover" class="vocab-hit-popover hidden">
+    <div class="vocab-pop-top">
+      <strong id="vocabPopWord" class="vocab-pop-word"></strong>
+      <button type="button" id="btnVocabPopSpeak" class="btn-mini">🔊 发音</button>
+    </div>
+    <div id="vocabPopMeaning" class="vocab-pop-meaning"></div>
+    <div id="vocabPopSource" class="vocab-pop-source"></div>
   </div>
 
   <!-- Modal 1: PDF & Text Importer -->
   <div id="importModal" class="modal-backdrop hidden">
     <div class="modal modal-large">
       <div class="modal-header">
-        <h3>📄 导入多语种 PDF 文档或文章</h3>
+        <h3>📄 导入多语种 PDF / 网页链接 / EPUB 电子书 / 文本</h3>
         <button class="modal-close" data-close-modal="importModal">×</button>
       </div>
 
       <div class="modal-tabs">
-        <button class="tab-btn active" data-import-tab="pdf">PDF 视觉多栏智能解析（推荐）</button>
-        <button class="tab-btn" data-import-tab="text">粘贴任意语种正文解析</button>
+        <button class="tab-btn active" data-import-tab="pdf">PDF 视觉多栏解析</button>
+        <button class="tab-btn" data-import-tab="url">🌐 网页链接导入</button>
+        <button class="tab-btn" data-import-tab="epub">📕 EPUB 电子书导入</button>
+        <button class="tab-btn" data-import-tab="text">粘贴正文解析</button>
       </div>
 
       <!-- Tab A: PDF Import -->
@@ -364,7 +406,54 @@
         </div>
       </div>
 
-      <!-- Tab B: Raw Text Import -->
+      <!-- Tab B: Web URL Import -->
+      <div id="importTabUrl" class="modal-body hidden">
+        <label class="form-field">
+          <span>网页文章链接 URL（支持任意新闻、专栏、博客或学术网页）</span>
+          <input type="text" id="urlImportInput" placeholder="https://example.com/article..." />
+        </label>
+        <label class="form-field">
+          <span>自定义标题（可选，留空自动提取网页标题）</span>
+          <input type="text" id="urlTitleInput" placeholder="留空则自动识别网页标题" />
+        </label>
+        <div class="muted-small">
+          提示：本地服务端会自动剔除网页导航栏、广告与脚本，提取纯净正文并调用 AI 自动识别语种、逐句翻译、评定难度星级后存入书架。
+        </div>
+        <div class="modal-footer">
+          <span id="urlImportStatus" class="muted-small"></span>
+          <button id="btnStartUrlImport" class="btn btn-primary">🌐 一键抓取并分句入架</button>
+        </div>
+      </div>
+
+      <!-- Tab C: EPUB E-Book Chapter Import -->
+      <div id="importTabEpub" class="modal-body hidden">
+        <div id="epubDropZone" class="drop-zone">
+          <input type="file" id="epubFileInput" accept=".epub,application/epub+zip" class="hidden" />
+          <div class="drop-icon">📕</div>
+          <div class="drop-title">点击选择或拖拽任意语种 .epub 电子书到此处</div>
+          <div class="drop-hint">自动读取 EPUB 目录结构与章节正文 · 支持自由勾选章节批量分句精读入架</div>
+        </div>
+
+        <div id="epubWorkspace" class="epub-workspace hidden">
+          <div class="pdf-info-bar">
+            <div>
+              <strong id="epubBookTitleLabel">EPUB Book</strong>
+              <span id="epubMetaLabel" class="muted-small"></span>
+            </div>
+            <div class="epub-sel-btns">
+              <button type="button" id="btnEpubSelectAll" class="btn btn-outline btn-sm">全选章节</button>
+              <button type="button" id="btnEpubSelectNone" class="btn btn-ghost btn-sm">清空选择</button>
+            </div>
+          </div>
+          <div id="epubChapterList" class="epub-chapter-list"></div>
+          <div class="modal-footer">
+            <span id="epubImportStatus" class="muted-small">勾选需要精读的章节后点击右侧按钮批量入架</span>
+            <button type="button" id="btnStartEpubImport" class="btn btn-primary">✨ 批量解析所选章节入架</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab D: Raw Text Import -->
       <div id="importTabText" class="modal-body hidden">
         <label class="form-field">
           <span>文章标题（可选，留空由 Gemini 自动识别）</span>
@@ -510,13 +599,49 @@
       </div>
       <div class="modal-body">
         <div class="vocab-toolbar">
-          <span id="vocabTotalInfo" class="muted-small">共 0 条收藏</span>
+          <div class="vocab-mode-tabs">
+            <button type="button" id="btnVocabModeList" class="chip-toggle active">📋 词条列表</button>
+            <button type="button" id="btnVocabModeSrs" class="chip-toggle">
+              ⚡ 今日闪卡复习 <span id="srsDueBadge" class="pill-count">0</span>
+            </button>
+            <span id="vocabTotalInfo" class="muted-small">共 0 条收藏</span>
+          </div>
           <div class="vocab-export-btns">
             <button class="btn btn-outline btn-sm" id="btnExportAnki">📥 导出 Anki 卡片 (.tsv)</button>
             <button id="btnExportMd" class="btn btn-outline btn-sm">📝 导出 Markdown 笔记 (.md)</button>
           </div>
         </div>
         <div id="vocabListContainer" class="vocab-list"></div>
+
+        <!-- Spaced Repetition (SRS) Cloze Flashcard Container -->
+        <div id="vocabSrsContainer" class="srs-container hidden">
+          <div class="srs-top-bar">
+            <span id="srsProgressText" class="muted-small">今日待复习 0 张</span>
+            <button type="button" id="btnSrsPracticeAll" class="btn btn-outline btn-sm hidden">🔄 提前练习全部收藏词卡</button>
+          </div>
+          <div id="srsCardBox" class="srs-card-box">
+            <div class="srs-card-label">语境填空回忆 (Cloze Recall)</div>
+            <div id="srsClozeSentence" class="srs-cloze-sentence"></div>
+            <div id="srsMeaningHint" class="srs-meaning-hint"></div>
+
+            <div id="srsAnswerReveal" class="srs-answer-reveal hidden">
+              <div class="srs-answer-word-row">
+                <span id="srsAnswerWord" class="srs-answer-word"></span>
+                <button type="button" id="btnSrsSpeak" class="btn-mini">🔊 朗读原句</button>
+              </div>
+              <div id="srsFullSentence" class="srs-full-sentence"></div>
+            </div>
+
+            <div class="srs-actions-row">
+              <button type="button" id="btnSrsShowAnswer" class="btn btn-primary">👀 显示答案</button>
+              <div id="srsGradeBtns" class="srs-grade-btns hidden">
+                <button type="button" class="btn btn-outline srs-btn-again" data-srs-grade="again">😓 忘记 (立即重现)</button>
+                <button type="button" class="btn btn-outline srs-btn-hard" data-srs-grade="hard">🤔 模糊 (+12小时)</button>
+                <button type="button" class="btn btn-primary srs-btn-good" data-srs-grade="good">✅ 掌握 (晋级间隔)</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -567,6 +692,74 @@
       <div class="modal-footer">
         <button id="btnAiRateInModal" class="btn btn-outline btn-sm" title="调用 AI 重新评估本文阅读难度（1~5星）">✨ AI 评定难度</button>
         <button id="btnSaveCategory" class="btn btn-primary">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 5: Original PDF Page Layout & Chart Viewer -->
+  <div id="pdfOriginModal" class="modal-backdrop hidden">
+    <div class="modal modal-xlarge">
+      <div class="modal-header">
+        <h3>📄 原刊版面与图表对照 · <span id="pdfOriginFileName" class="muted-small"></span></h3>
+        <div class="pdf-origin-toolbar">
+          <button type="button" id="btnPdfOriginPrev" class="btn btn-outline btn-sm">◀ 上一页</button>
+          <span id="pdfOriginPageLabel" class="pdf-origin-page-label">第 1 / 1 页</span>
+          <button type="button" id="btnPdfOriginNext" class="btn btn-outline btn-sm">下一页 ▶</button>
+          <button type="button" id="btnPdfOriginZoomOut" class="icon-btn" title="缩小页面">−</button>
+          <span id="pdfOriginZoomLabel" class="muted-small">130%</span>
+          <button type="button" id="btnPdfOriginZoomIn" class="icon-btn" title="放大页面">＋</button>
+          <button class="modal-close" data-close-modal="pdfOriginModal">×</button>
+        </div>
+      </div>
+      <div class="pdf-origin-stage">
+        <div id="pdfOriginLoading" class="muted-small">正在加载原刊 PDF 页面…</div>
+        <canvas id="pdfOriginCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 6: Post-Reading Active Output Loop (Comprehension Quiz + Sentence Writing) -->
+  <div id="practiceModal" class="modal-backdrop hidden">
+    <div class="modal modal-large">
+      <div class="modal-header">
+        <h3>🎯 读后主动巩固 · <span id="practiceArticleTitle" class="muted-small"></span></h3>
+        <button class="modal-close" data-close-modal="practiceModal">×</button>
+      </div>
+      <div class="modal-tabs">
+        <button type="button" class="tab-btn active" data-practice-tab="quiz">🧠 深度理解快测 (3题)</button>
+        <button type="button" class="tab-btn" data-practice-tab="writing">✍️ 核心词造句 AI 批改</button>
+      </div>
+
+      <!-- Practice Tab A: Reading Comprehension Quiz -->
+      <div id="practiceTabQuiz" class="modal-body">
+        <div class="practice-top-row">
+          <span class="muted-small">检验主旨论点、隐含逻辑与语境表达理解（答题后即刻显示解析）</span>
+          <button type="button" id="btnGenerateQuiz" class="btn btn-primary btn-sm">✨ 生成理解自测题</button>
+        </div>
+        <div id="quizContainer" class="quiz-container">
+          <div class="chat-empty">点击右上角「✨ 生成理解自测题」，AI 将基于本文即时出 3 道深度阅读理解题。</div>
+        </div>
+      </div>
+
+      <!-- Practice Tab B: Active Vocabulary Sentence-Making -->
+      <div id="practiceTabWriting" class="modal-body hidden">
+        <div>
+          <div class="form-field-title">1. 点击选择你要练习运用的核心词或句型（可多选）：</div>
+          <div id="writingTargetChips" class="writing-target-chips"></div>
+        </div>
+        <label class="form-field">
+          <span>2. 用文章原语种造 1~3 个句子（AI 外教将批改语法搭配并提供母语级刊物润色）：</span>
+          <textarea
+            id="writingInput"
+            rows="4"
+            placeholder="尝试运用上方选中的地道词汇写一两句话…"
+          ></textarea>
+        </label>
+        <div class="practice-top-row">
+          <span id="writingStatus" class="muted-small"></span>
+          <button type="button" id="btnGradeWriting" class="btn btn-primary">✨ 提交 AI 外教批改润色</button>
+        </div>
+        <div id="writingResultBox" class="writing-result-box hidden"></div>
       </div>
     </div>
   </div>

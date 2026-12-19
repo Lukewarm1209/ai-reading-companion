@@ -71,6 +71,27 @@
   let wasPlayingBeforeInterrupt = false;
   let playbackSessionToken = 0;
   let geminiTtsCooldownUntil = 0;
+  let progressSaveTimer = null;
+  let activeKaraokeSentIdx = -1;
+  let activePopoverVocabWord = "";
+
+  // Original PDF Viewer State
+  const originPdfDocCache = new Map();
+  let originPdfActiveDoc = null;
+  let originPdfActiveName = "";
+  let originPdfCurrentPage = 1;
+  let originPdfZoom = 1.3;
+  let originPdfRenderToken = 0;
+
+  // Shadowing, EPUB & SRS State (P1-P2)
+  let isShadowRecording = false;
+  let lastShadowWavBase64 = "";
+  let lastShadowBlobUrl = "";
+  let loadedEpubData = null;
+  let vocabViewMode = "list"; // "list" | "srs"
+  let srsQueue = [];
+  let srsCurrentCard = null;
+  let srsPracticeAllMode = false;
 
   // PDF Importer State
   let loadedPdfInfo = null;
@@ -130,13 +151,26 @@
     btnNextSent: document.getElementById("btnNextSent"),
     btnLoopSent: document.getElementById("btnLoopSent"),
     selectTtsEngine: document.getElementById("selectTtsEngine"),
+    browserVoiceWrap: document.getElementById("browserVoiceWrap"),
+    selectBrowserVoice: document.getElementById("selectBrowserVoice"),
     selectSpeed: document.getElementById("selectSpeed"),
     btnToggleZh: document.getElementById("btnToggleZh"),
+    btnTogglePdfOrigin: document.getElementById("btnTogglePdfOrigin"),
+    btnPracticeModal: document.getElementById("btnPracticeModal"),
+    btnExportArticleGuide: document.getElementById("btnExportArticleGuide"),
     ttsStatusText: document.getElementById("ttsStatusText"),
 
     anchorIndexLabel: document.getElementById("anchorIndexLabel"),
     anchorSentenceText: document.getElementById("anchorSentenceText"),
     btnPlayAnchor: document.getElementById("btnPlayAnchor"),
+    btnToggleShadowing: document.getElementById("btnToggleShadowing"),
+    shadowingPanel: document.getElementById("shadowingPanel"),
+    btnShadowRecord: document.getElementById("btnShadowRecord"),
+    btnShadowPlayOrig: document.getElementById("btnShadowPlayOrig"),
+    btnShadowPlayMine: document.getElementById("btnShadowPlayMine"),
+    btnShadowAiEval: document.getElementById("btnShadowAiEval"),
+    shadowStatusHint: document.getElementById("shadowStatusHint"),
+    shadowEvalResult: document.getElementById("shadowEvalResult"),
     selectedPhraseRow: document.getElementById("selectedPhraseRow"),
     selectedPhraseText: document.getElementById("selectedPhraseText"),
     btnClearSelection: document.getElementById("btnClearSelection"),
@@ -155,6 +189,11 @@
     btnSendQuestion: document.getElementById("btnSendQuestion"),
 
     selectionToolbar: document.getElementById("selectionToolbar"),
+    vocabHitPopover: document.getElementById("vocabHitPopover"),
+    vocabPopWord: document.getElementById("vocabPopWord"),
+    btnVocabPopSpeak: document.getElementById("btnVocabPopSpeak"),
+    vocabPopMeaning: document.getElementById("vocabPopMeaning"),
+    vocabPopSource: document.getElementById("vocabPopSource"),
 
     btnImportPdf: document.getElementById("btnImportPdf"),
     btnOpenExternal: document.getElementById("btnOpenExternal"),
@@ -189,6 +228,20 @@
     parseBatchLog: document.getElementById("parseBatchLog"),
     btnParseFullPdf: document.getElementById("btnParseFullPdf"),
     btnStartPdfParse: document.getElementById("btnStartPdfParse"),
+    urlImportInput: document.getElementById("urlImportInput"),
+    urlTitleInput: document.getElementById("urlTitleInput"),
+    urlImportStatus: document.getElementById("urlImportStatus"),
+    btnStartUrlImport: document.getElementById("btnStartUrlImport"),
+    epubDropZone: document.getElementById("epubDropZone"),
+    epubFileInput: document.getElementById("epubFileInput"),
+    epubWorkspace: document.getElementById("epubWorkspace"),
+    epubBookTitleLabel: document.getElementById("epubBookTitleLabel"),
+    epubMetaLabel: document.getElementById("epubMetaLabel"),
+    btnEpubSelectAll: document.getElementById("btnEpubSelectAll"),
+    btnEpubSelectNone: document.getElementById("btnEpubSelectNone"),
+    epubChapterList: document.getElementById("epubChapterList"),
+    epubImportStatus: document.getElementById("epubImportStatus"),
+    btnStartEpubImport: document.getElementById("btnStartEpubImport"),
     rawTitleInput: document.getElementById("rawTitleInput"),
     rawTextInput: document.getElementById("rawTextInput"),
     rawParseStatus: document.getElementById("rawParseStatus"),
@@ -217,10 +270,46 @@
     btnVocabDrawer: document.getElementById("btnVocabDrawer"),
     vocabCountBadge: document.getElementById("vocabCountBadge"),
     vocabModal: document.getElementById("vocabModal"),
+    btnVocabModeList: document.getElementById("btnVocabModeList"),
+    btnVocabModeSrs: document.getElementById("btnVocabModeSrs"),
+    srsDueBadge: document.getElementById("srsDueBadge"),
     vocabTotalInfo: document.getElementById("vocabTotalInfo"),
     vocabListContainer: document.getElementById("vocabListContainer"),
+    vocabSrsContainer: document.getElementById("vocabSrsContainer"),
+    srsProgressText: document.getElementById("srsProgressText"),
+    btnSrsPracticeAll: document.getElementById("btnSrsPracticeAll"),
+    srsCardBox: document.getElementById("srsCardBox"),
+    srsClozeSentence: document.getElementById("srsClozeSentence"),
+    srsMeaningHint: document.getElementById("srsMeaningHint"),
+    srsAnswerReveal: document.getElementById("srsAnswerReveal"),
+    srsAnswerWord: document.getElementById("srsAnswerWord"),
+    btnSrsSpeak: document.getElementById("btnSrsSpeak"),
+    srsFullSentence: document.getElementById("srsFullSentence"),
+    btnSrsShowAnswer: document.getElementById("btnSrsShowAnswer"),
+    srsGradeBtns: document.getElementById("srsGradeBtns"),
     btnExportAnki: document.getElementById("btnExportAnki"),
     btnExportMd: document.getElementById("btnExportMd"),
+
+    pdfOriginModal: document.getElementById("pdfOriginModal"),
+    pdfOriginFileName: document.getElementById("pdfOriginFileName"),
+    btnPdfOriginPrev: document.getElementById("btnPdfOriginPrev"),
+    pdfOriginPageLabel: document.getElementById("pdfOriginPageLabel"),
+    btnPdfOriginNext: document.getElementById("btnPdfOriginNext"),
+    btnPdfOriginZoomOut: document.getElementById("btnPdfOriginZoomOut"),
+    pdfOriginZoomLabel: document.getElementById("pdfOriginZoomLabel"),
+    btnPdfOriginZoomIn: document.getElementById("btnPdfOriginZoomIn"),
+    pdfOriginLoading: document.getElementById("pdfOriginLoading"),
+    pdfOriginCanvas: document.getElementById("pdfOriginCanvas"),
+
+    practiceModal: document.getElementById("practiceModal"),
+    practiceArticleTitle: document.getElementById("practiceArticleTitle"),
+    btnGenerateQuiz: document.getElementById("btnGenerateQuiz"),
+    quizContainer: document.getElementById("quizContainer"),
+    writingTargetChips: document.getElementById("writingTargetChips"),
+    writingInput: document.getElementById("writingInput"),
+    writingStatus: document.getElementById("writingStatus"),
+    btnGradeWriting: document.getElementById("btnGradeWriting"),
+    writingResultBox: document.getElementById("writingResultBox"),
 
     btnThemeToggle: document.getElementById("btnThemeToggle"),
     themeIcon: document.getElementById("themeIcon"),
@@ -550,11 +639,34 @@
     art.difficulty_reason = String(art.difficulty_reason || "").trim();
     if (!Array.isArray(art.tags)) art.tags = [];
     if (!Array.isArray(art.chatHistory)) art.chatHistory = [];
+    if (!art.annotations || typeof art.annotations !== "object" || Array.isArray(art.annotations)) {
+      art.annotations = {};
+    }
+    art.lastSentenceIdx =
+      Number.isInteger(art.lastSentenceIdx) && art.lastSentenceIdx >= 0 ? art.lastSentenceIdx : 0;
+    art.progressPct =
+      typeof art.progressPct === "number" && Number.isFinite(art.progressPct)
+        ? Math.max(0, Math.min(100, Math.round(art.progressPct)))
+        : art.studyStatus === "done"
+        ? 100
+        : 0;
     const stats = getArticleStats(art, art.lang);
     art._sentCount = stats.sentCount;
     art._wordCount = stats.wordCount;
     art._lengthLabel = stats.lengthLabel;
     return art;
+  }
+
+  // Debounced reading & listening progress persistence (P0 #1)
+  function scheduleProgressSave(art, sentIdx, totalSents) {
+    if (!art || totalSents <= 0) return;
+    art.lastSentenceIdx = Math.max(0, Math.min(totalSents - 1, sentIdx));
+    const computedPct = Math.round(((art.lastSentenceIdx + 1) / totalSents) * 100);
+    art.progressPct = art.studyStatus === "done" ? 100 : Math.max(1, Math.min(100, computedPct));
+    if (progressSaveTimer) clearTimeout(progressSaveTimer);
+    progressSaveTimer = setTimeout(() => {
+      saveArticleToDisk(art);
+    }, 800);
   }
 
   async function aiRateSingleArticle(articleId, triggerBtn = null) {
@@ -715,6 +827,12 @@
       }
       if (shelfIssueFilter !== "ALL" && art.issueTitle !== shelfIssueFilter) continue;
       if (shelfStatusFilter === "unread" && art.studyStatus === "done") continue;
+      if (
+        shelfStatusFilter === "reading" &&
+        (art.studyStatus === "done" || !((art.progressPct || 0) > 0 || (art.lastSentenceIdx || 0) > 0))
+      ) {
+        continue;
+      }
       if (shelfStatusFilter === "done" && art.studyStatus !== "done") continue;
       if (shelfStatusFilter === "notes" && (!art.chatHistory || art.chatHistory.length === 0)) continue;
 
@@ -871,6 +989,15 @@
             art.difficulty_reason ? `${diffMeta.fullLabel}：${art.difficulty_reason}` : diffMeta.fullLabel
           )}">${escapeHtml(diffMeta.shortLabel)}</span>`
         : `<button class="badge-diff-btn" data-ai-rate="${escapeHtml(art.id)}" title="点击调用 AI 评定本文阅读难度（1~5星）">✨ AI评级</button>`;
+      const dispPct = isDone ? 100 : art.progressPct || 0;
+      const hasProgress = isDone || dispPct > 0 || (art.lastSentenceIdx || 0) > 0;
+      const progressRowHtml = hasProgress
+        ? `<div class="shelf-progress-row" title="上次读到第 ${(art.lastSentenceIdx || 0) + 1} / ${art._sentCount} 句">
+             <div class="shelf-progress-track"><div class="shelf-progress-fill" style="width:${Math.max(4, dispPct)}%"></div></div>
+             <span class="shelf-progress-label">${isDone ? "100% 已完读" : `${dispPct}% · 句#${(art.lastSentenceIdx || 0) + 1}`}</span>
+           </div>`
+        : "";
+      const readBtnLabel = !isDone && (art.lastSentenceIdx || 0) > 0 ? "📖 继续精读" : "📖 精读";
       return `
         <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""}" data-card-id="${escapeHtml(art.id)}">
           <div class="shelf-card-badges">
@@ -893,10 +1020,11 @@
                   .join("")}</div>`
               : ""
           }
+          ${progressRowHtml}
           <div class="shelf-card-footer">
             <span class="shelf-card-meta">${art._sentCount} 句 · ${escapeHtml(art._lengthLabel || `~${art._wordCount} 词`)}</span>
             <div class="shelf-card-actions">
-              <button class="btn btn-primary btn-sm" data-open-read="${escapeHtml(art.id)}">📖 精读</button>
+              <button class="btn btn-primary btn-sm" data-open-read="${escapeHtml(art.id)}">${readBtnLabel}</button>
               <button class="btn-mini" data-edit-cat="${escapeHtml(art.id)}" title="修改此文章分类与标签">🏷️ 分类</button>
               <button class="btn-mini" data-toggle-done="${escapeHtml(art.id)}" title="切换已精读/未读状态">${
                 isDone ? "↺ 未读" : "✓ 已学"
@@ -1050,42 +1178,252 @@
     el.btnToggleArticleDone.textContent = isDone ? "✓ 已精读" : "✓ 标为已学";
   }
 
+  function isCurrentArticleFromPdf() {
+    return Boolean(currentArticle && /\.pdf$/i.test(String(currentArticle.sourceFile || "")));
+  }
+
+  function updatePdfOriginButtonVisibility() {
+    if (!el.btnTogglePdfOrigin) return;
+    el.btnTogglePdfOrigin.classList.toggle("hidden", !isCurrentArticleFromPdf());
+  }
+
+  // P0 #2: Build in-text saved vocabulary highlights inside any sentence text
+  function getSortedVocabMatchers() {
+    const seen = new Set();
+    const matchers = [];
+    for (let i = 0; i < vocabList.length; i++) {
+      const rawW = String(vocabList[i]?.word || "").trim();
+      if (rawW.length < 2) continue;
+      const lower = rawW.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      const isWordBounded = /^[\p{L}\p{N}'\- ]+$/u.test(rawW) && !/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(rawW);
+      matchers.push({ word: rawW, lower, vocabIdx: i, isWordBounded });
+      if (matchers.length >= 400) break;
+    }
+    matchers.sort((a, b) => b.lower.length - a.lower.length);
+    return matchers;
+  }
+
+  function renderSentenceBodyWithVocab(rawText, matchers = null) {
+    const text = String(rawText || "");
+    if (!text) return "";
+    const list = matchers || getSortedVocabMatchers();
+    if (!list.length) return escapeHtml(text);
+
+    const lowerText = text.toLowerCase();
+    const hits = [];
+    const isWordChar = (ch) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
+
+    for (const m of list) {
+      let fromIdx = 0;
+      while (fromIdx < lowerText.length) {
+        const pos = lowerText.indexOf(m.lower, fromIdx);
+        if (pos === -1) break;
+        const end = pos + m.lower.length;
+        let boundaryOk = true;
+        if (m.isWordBounded) {
+          const prevCh = pos > 0 ? text[pos - 1] : "";
+          const nextCh = end < text.length ? text[end] : "";
+          if (isWordChar(prevCh) || isWordChar(nextCh)) boundaryOk = false;
+        }
+        if (boundaryOk) {
+          const overlaps = hits.some((h) => !(end <= h.start || pos >= h.end));
+          if (!overlaps) {
+            hits.push({ start: pos, end, vocabIdx: m.vocabIdx });
+          }
+        }
+        fromIdx = pos + Math.max(1, m.lower.length);
+      }
+    }
+
+    if (!hits.length) return escapeHtml(text);
+    hits.sort((a, b) => a.start - b.start);
+
+    let out = "";
+    let cursor = 0;
+    for (const h of hits) {
+      if (h.start > cursor) {
+        out += escapeHtml(text.slice(cursor, h.start));
+      }
+      out += `<mark class="ed-vocab-hit" data-vocab-hit="${h.vocabIdx}">${escapeHtml(text.slice(h.start, h.end))}</mark>`;
+      cursor = h.end;
+    }
+    if (cursor < text.length) {
+      out += escapeHtml(text.slice(cursor));
+    }
+    return out;
+  }
+
+  function refreshSentenceVocabHighlights() {
+    if (!currentArticle || !el.articleContainer) return;
+    const matchers = getSortedVocabMatchers();
+    el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
+      const idx = parseInt(span.getAttribute("data-sent-idx"), 10);
+      if (idx === activeKaraokeSentIdx) return;
+      const bodySpan = span.querySelector(".ed-sent-body");
+      const sentObj = flatSentences[idx];
+      if (bodySpan && sentObj) {
+        bodySpan.innerHTML = renderSentenceBodyWithVocab(sentObj.en, matchers);
+      }
+    });
+  }
+
+  function showVocabHitPopover(markEl, vocabIdx) {
+    const item = vocabList[vocabIdx];
+    if (!item || !el.vocabHitPopover) return;
+    activePopoverVocabWord = item.word || "";
+    el.vocabPopWord.textContent = item.word || "";
+    el.vocabPopMeaning.textContent = item.meaning_zh || "（已收藏词条）";
+    if (item.source_sentence) {
+      el.vocabPopSource.textContent = `收藏原句：${item.source_sentence}`;
+      el.vocabPopSource.classList.remove("hidden");
+    } else {
+      el.vocabPopSource.classList.add("hidden");
+    }
+    el.vocabHitPopover.classList.remove("hidden");
+    const rect = markEl.getBoundingClientRect();
+    const popWidth = 300;
+    const left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, rect.left + rect.width / 2 - popWidth / 2));
+    const top = rect.bottom + 8 + 140 > window.innerHeight ? Math.max(60, rect.top - 128) : rect.bottom + 8;
+    el.vocabHitPopover.style.left = `${left}px`;
+    el.vocabHitPopover.style.top = `${top}px`;
+  }
+
+  function hideVocabHitPopover() {
+    if (el.vocabHitPopover) el.vocabHitPopover.classList.add("hidden");
+  }
+
+  // P0 #4: Word-level karaoke highlighting on the active sentence during browser TTS
+  function clearActiveKaraoke() {
+    if (activeKaraokeSentIdx < 0 || !el.articleContainer) {
+      activeKaraokeSentIdx = -1;
+      return;
+    }
+    const prevIdx = activeKaraokeSentIdx;
+    activeKaraokeSentIdx = -1;
+    const span = el.articleContainer.querySelector(`.ed-sentence[data-sent-idx="${prevIdx}"] .ed-sent-body`);
+    const sentObj = flatSentences[prevIdx];
+    if (span && sentObj) {
+      span.innerHTML = renderSentenceBodyWithVocab(sentObj.en);
+    }
+  }
+
+  function activateKaraokeOnSentence(sentIdx, rawText) {
+    clearActiveKaraoke();
+    if (!el.articleContainer) return;
+    const bodySpan = el.articleContainer.querySelector(`.ed-sentence[data-sent-idx="${sentIdx}"] .ed-sent-body`);
+    if (!bodySpan) return;
+    activeKaraokeSentIdx = sentIdx;
+    const text = String(rawText || "");
+    // Tokenize into CJK individual characters or non-whitespace word runs so both Latin & CJK scripts highlight smoothly
+    const tokenRe = /([\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]|\S+|\s+)/g;
+    let html = "";
+    let m;
+    while ((m = tokenRe.exec(text)) !== null) {
+      const tok = m[0];
+      const start = m.index;
+      const end = start + tok.length;
+      if (/^\s+$/.test(tok)) {
+        html += escapeHtml(tok);
+      } else {
+        html += `<span class="ed-karaoke-word" data-cstart="${start}" data-cend="${end}">${escapeHtml(tok)}</span>`;
+      }
+    }
+    bodySpan.innerHTML = html;
+  }
+
+  function highlightKaraokeAtChar(sentIdx, charIndex) {
+    if (sentIdx !== activeKaraokeSentIdx || !el.articleContainer) return;
+    const words = el.articleContainer.querySelectorAll(
+      `.ed-sentence[data-sent-idx="${sentIdx}"] .ed-karaoke-word`
+    );
+    let matchedNode = null;
+    for (const w of words) {
+      w.classList.remove("speaking");
+      const s = parseInt(w.getAttribute("data-cstart"), 10);
+      const e = parseInt(w.getAttribute("data-cend"), 10);
+      if (!matchedNode && charIndex >= s && charIndex < e) {
+        matchedNode = w;
+      } else if (!matchedNode && s >= charIndex) {
+        matchedNode = w;
+      }
+    }
+    if (matchedNode) {
+      matchedNode.classList.add("speaking");
+    }
+  }
+
   function selectArticle(articleId, switchToReader = false) {
     stopAllPlayback();
+    hideVocabHitPopover();
     const found = articles.find((a) => a.id === articleId) || articles[0];
     if (!found) return;
     normalizeArticleRecord(found);
     currentArticle = found;
     flatSentences = buildFlatSentences(currentArticle);
-    currentSentenceIdx = 0;
+    const restoredIdx = Math.max(
+      0,
+      Math.min(Math.max(0, flatSentences.length - 1), currentArticle.lastSentenceIdx || 0)
+    );
+    currentSentenceIdx = restoredIdx;
     clearSelectedPhrase();
 
     if (el.navReaderTitle) {
       el.navReaderTitle.textContent = currentArticle.title;
     }
     updateReaderDoneButton();
+    updatePdfOriginButtonVisibility();
+    populateBrowserVoicePicker();
     renderCurrentArticleBody();
-    updateAnchorSentenceUI(0, false);
     renderChatHistory();
 
     if (switchToReader) {
       switchMainView("reader");
-    } else if (activeView === "shelf") {
-      renderArticleShelf();
+      updateAnchorSentenceUI(restoredIdx, restoredIdx > 0, false);
+    } else {
+      updateAnchorSentenceUI(restoredIdx, false, false);
+      if (activeView === "shelf") {
+        renderArticleShelf();
+      }
     }
   }
 
   function renderCurrentArticleBody() {
     if (!currentArticle) return;
     let globalCounter = 0;
+    const vocabMatchers = getSortedVocabMatchers();
+    const annotations = currentArticle.annotations || {};
 
     const paragraphsHtml = (currentArticle.paragraphs || [])
       .map((p) => {
+        const paraNotes = [];
         const sentencesHtml = (p.sentences || [])
           .map((s) => {
             const idx = globalCounter++;
-            return `<span class="ed-sentence" data-sent-idx="${idx}"><sup class="ed-sentence-num">${idx + 1}</sup>${escapeHtml(s.en)}</span> `;
+            const ann = annotations[String(idx)] || {};
+            const hlCls = ann.color ? ` hl-${escapeHtml(ann.color)}` : "";
+            if (ann.note) {
+              paraNotes.push({ idx, note: ann.note });
+            }
+            return `<span class="ed-sentence${hlCls}" data-sent-idx="${idx}"><sup class="ed-sentence-num">${idx + 1}</sup><span class="ed-sent-body">${renderSentenceBodyWithVocab(
+              s.en,
+              vocabMatchers
+            )}</span></span> `;
           })
+          .join("");
+
+        const notesHtml = paraNotes
+          .map(
+            (n) => `
+            <div class="ed-user-note" data-note-sent="${n.idx}">
+              <div><strong>📝 句 #${n.idx + 1} 批注：</strong>${escapeHtml(n.note)}</div>
+              <div class="ed-user-note-actions">
+                <button type="button" class="btn-mini" data-edit-note="${n.idx}">编辑</button>
+                <button type="button" class="btn-mini" data-del-note="${n.idx}">删除</button>
+              </div>
+            </div>`
+          )
           .join("");
 
         const zhJoined = (p.sentences || [])
@@ -1096,6 +1434,7 @@
         return `
           <div class="ed-paragraph">
             <div class="ed-en-block">${sentencesHtml}</div>
+            ${notesHtml}
             ${zhJoined ? `<div class="ed-zh-block">${zhJoined}</div>` : ""}
           </div>
         `;
@@ -1173,11 +1512,19 @@
     // Bind sentence click & double-click events
     el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
       const idx = parseInt(span.getAttribute("data-sent-idx"), 10);
-      span.addEventListener("click", () => {
+      span.addEventListener("click", (ev) => {
+        const vocabHit = ev.target.closest(".ed-vocab-hit");
+        if (vocabHit) {
+          ev.stopPropagation();
+          const vIdx = parseInt(vocabHit.getAttribute("data-vocab-hit"), 10);
+          showVocabHitPopover(vocabHit, vIdx);
+          updateAnchorSentenceUI(idx, false, true);
+          return;
+        }
         // Don't override if user is dragging a text selection
         const sel = window.getSelection();
         if (sel && sel.toString().trim().length > 0) return;
-        updateAnchorSentenceUI(idx, false);
+        updateAnchorSentenceUI(idx, false, true);
         if (isPlayingArticle) {
           playSentenceAt(idx, true);
         }
@@ -1185,6 +1532,36 @@
 
       span.addEventListener("dblclick", () => {
         playSentenceAt(idx, true);
+      });
+    });
+
+    // Bind hover preview on in-text saved vocabulary highlights
+    el.articleContainer.querySelectorAll(".ed-vocab-hit").forEach((markEl) => {
+      markEl.addEventListener("mouseenter", () => {
+        const vIdx = parseInt(markEl.getAttribute("data-vocab-hit"), 10);
+        showVocabHitPopover(markEl, vIdx);
+      });
+    });
+
+    // Bind personal sentence note edit/delete buttons
+    el.articleContainer.querySelectorAll("[data-edit-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sIdx = parseInt(btn.getAttribute("data-edit-note"), 10);
+        promptAndSaveSentenceNote(sIdx);
+      });
+    });
+    el.articleContainer.querySelectorAll("[data-del-note]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sIdx = parseInt(btn.getAttribute("data-del-note"), 10);
+        if (!currentArticle?.annotations?.[String(sIdx)]) return;
+        delete currentArticle.annotations[String(sIdx)].note;
+        if (!currentArticle.annotations[String(sIdx)].color) {
+          delete currentArticle.annotations[String(sIdx)];
+        }
+        await saveArticleToDisk(currentArticle);
+        renderCurrentArticleBody();
+        updateAnchorSentenceUI(currentSentenceIdx, false, false);
+        showToast("已删除该句批注");
       });
     });
 
@@ -1200,10 +1577,12 @@
       btn.addEventListener("click", () => {
         const v = currentArticle.vocabulary[parseInt(btn.getAttribute("data-vocab-save"), 10)];
         if (v) {
+          const wLower = String(v.word || "").toLowerCase();
+          const hitSent = flatSentences.find((s) => String(s.en || "").toLowerCase().includes(wLower));
           addVocabEntry({
             word: v.word,
             meaning_zh: `${v.meaning_zh} (${v.economist_usage || ""})`,
-            source_sentence: currentArticle.title,
+            source_sentence: hitSent ? hitSent.en : currentArticle.subtitle || currentArticle.title,
             article_title: currentArticle.title,
           });
         }
@@ -1211,10 +1590,15 @@
     });
   }
 
-  function updateAnchorSentenceUI(idx, scrollIntoView = true) {
+  function updateAnchorSentenceUI(idx, scrollIntoView = true, persistProgress = true) {
     if (!flatSentences.length) return;
     const clamped = Math.max(0, Math.min(flatSentences.length - 1, idx));
+    const prevIdx = currentSentenceIdx;
     currentSentenceIdx = clamped;
+
+    if (prevIdx !== clamped) {
+      resetShadowingRecordingState();
+    }
 
     el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
       const sIdx = parseInt(span.getAttribute("data-sent-idx"), 10);
@@ -1227,6 +1611,10 @@
     const sentObj = flatSentences[clamped];
     el.anchorIndexLabel.textContent = `#${clamped + 1} / ${flatSentences.length}`;
     el.anchorSentenceText.textContent = sentObj ? sentObj.en : "";
+
+    if (persistProgress && currentArticle) {
+      scheduleProgressSave(currentArticle, clamped, flatSentences.length);
+    }
   }
 
   // Gemini TTS Audio Queue & N+1 Prefetching
@@ -1282,6 +1670,65 @@
 
   const NEURAL_VOICE_RE =
     /Natural|Online|Google|Nanami|Keita|Denise|Henri|Katja|Conrad|Elvira|SunHi|Sonia|Ryan|Libby|Xiaoxiao|Yunxi|Aria|Jenny|Isabella|Camille|Helena|Paulo/i;
+  const VOICE_PREF_STORAGE_KEY = "ai_reader_preferred_voices_v1";
+
+  function getSavedVoicePrefs() {
+    try {
+      return JSON.parse(localStorage.getItem(VOICE_PREF_STORAGE_KEY) || "{}") || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveVoicePrefForLang(langCode, voiceName) {
+    const prefs = getSavedVoicePrefs();
+    const key = String(langCode || "en-GB").toLowerCase();
+    if (voiceName) {
+      prefs[key] = voiceName;
+    } else {
+      delete prefs[key];
+    }
+    localStorage.setItem(VOICE_PREF_STORAGE_KEY, JSON.stringify(prefs));
+  }
+
+  function populateBrowserVoicePicker() {
+    if (!el.selectBrowserVoice) return;
+    const langCode = String(currentArticle?.lang || "en-GB").trim();
+    const base = langCode.split(/[-_]/)[0].toLowerCase();
+    const allVoices = window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
+    const matching = allVoices.filter(
+      (v) => String(v.lang || "").split(/[-_]/)[0].toLowerCase() === base
+    );
+    const pool = (matching.length > 0 ? matching : allVoices).slice().sort((a, b) => {
+      const aExact = String(a.lang || "").replace("_", "-").toLowerCase() === langCode.toLowerCase() ? 0 : 1;
+      const bExact = String(b.lang || "").replace("_", "-").toLowerCase() === langCode.toLowerCase() ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      const aNeural = NEURAL_VOICE_RE.test(a.name) ? 0 : 1;
+      const bNeural = NEURAL_VOICE_RE.test(b.name) ? 0 : 1;
+      if (aNeural !== bNeural) return aNeural - bNeural;
+      return String(a.name).localeCompare(String(b.name));
+    });
+
+    const prefs = getSavedVoicePrefs();
+    const savedName = prefs[langCode.toLowerCase()] || prefs[base] || "";
+
+    el.selectBrowserVoice.innerHTML =
+      `<option value="">自动优选 (${escapeHtml(getLanguageMeta(langCode).shortLabel)})</option>` +
+      pool
+        .map((v) => {
+          const cleanLabel = String(v.name || "")
+            .replace(/^Microsoft\s+/i, "")
+            .replace(/\s+Online\s*\(Natural\)\s*-\s*.+$/i, " (Natural)");
+          return `<option value="${escapeHtml(v.name)}">${escapeHtml(cleanLabel)} [${escapeHtml(v.lang)}]</option>`;
+        })
+        .join("");
+
+    if (savedName && pool.some((v) => v.name === savedName)) {
+      el.selectBrowserVoice.value = savedName;
+    } else {
+      el.selectBrowserVoice.value = "";
+    }
+  }
 
   function pickPreferredBrowserVoice(voices, targetLang) {
     if (!voices || !voices.length) return null;
@@ -1289,6 +1736,14 @@
       typeof targetLang === "boolean" ? (targetLang ? "zh-CN" : "en-GB") : targetLang || "en-GB"
     ).trim();
     const base = norm.split(/[-_]/)[0].toLowerCase();
+
+    const prefs = getSavedVoicePrefs();
+    const preferredName = prefs[norm.toLowerCase()] || prefs[base];
+    if (preferredName) {
+      const userChosen = voices.find((v) => v.name === preferredName);
+      if (userChosen) return userChosen;
+    }
+
     const exactMatch = (v) => String(v.lang || "").replace("_", "-").toLowerCase() === norm.toLowerCase();
     const baseMatch = (v) => String(v.lang || "").split(/[-_]/)[0].toLowerCase() === base;
 
@@ -1301,7 +1756,16 @@
     );
   }
 
-  async function speakViaLocalEngine(targetAudioEl, text, rate, targetLang, myToken, onEnded, onError) {
+  async function speakViaLocalEngine(
+    targetAudioEl,
+    text,
+    rate,
+    targetLang,
+    myToken,
+    onEnded,
+    onError,
+    karaokeSentIdx = -1
+  ) {
     const langCode = String(
       typeof targetLang === "boolean" ? (targetLang ? "zh-CN" : "en-GB") : targetLang || "en-GB"
     ).trim();
@@ -1309,6 +1773,9 @@
       !navigator.webdriver && window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
     if (voices.length > 0) {
       window.speechSynthesis.cancel();
+      if (karaokeSentIdx >= 0) {
+        activateKaraokeOnSentence(karaokeSentIdx, text);
+      }
       const utter = new SpeechSynthesisUtterance(text);
       const chosenVoice = pickPreferredBrowserVoice(voices, langCode);
       if (chosenVoice) {
@@ -1318,13 +1785,23 @@
         utter.lang = langCode;
       }
       utter.rate = rate || 1.0;
+      if (karaokeSentIdx >= 0) {
+        utter.onboundary = (ev) => {
+          if (myToken !== undefined && myToken !== playbackSessionToken) return;
+          if (!ev.name || ev.name === "word") {
+            highlightKaraokeAtChar(karaokeSentIdx, ev.charIndex || 0);
+          }
+        };
+      }
       utter.onend = () => {
         if (myToken !== undefined && myToken !== playbackSessionToken) return;
+        clearActiveKaraoke();
         onEnded();
       };
       utter.onerror = (ev) => {
         if (ev.error === "canceled" || ev.error === "interrupted") return;
         if (myToken !== undefined && myToken !== playbackSessionToken) return;
+        clearActiveKaraoke();
         onError(new Error("浏览器语音朗读出错: " + (ev.error || "unknown")));
       };
       window.speechSynthesis.speak(utter);
@@ -1356,6 +1833,7 @@
   function stopAllPlayback() {
     playbackSessionToken++;
     isPlayingArticle = false;
+    clearActiveKaraoke();
     articleAudio.ontimeupdate = null;
     articleAudio.pause();
     tutorAudio.pause();
@@ -1420,24 +1898,42 @@
 
     if (useLocal) {
       el.ttsStatusText.textContent = `🔊 免Key朗读 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${flatSentences.length} 句`;
-      await speakViaLocalEngine(articleAudio, sent.en, rate, articleLang, myToken, handleSentenceFinished, (err) => {
-        if (myToken !== playbackSessionToken) return;
-        isPlayingArticle = false;
-        updatePlayButtonUI();
-        el.ttsStatusText.textContent = "本地语音出错: " + err.message;
-        showToast(err.message);
-      });
+      await speakViaLocalEngine(
+        articleAudio,
+        sent.en,
+        rate,
+        articleLang,
+        myToken,
+        handleSentenceFinished,
+        (err) => {
+          if (myToken !== playbackSessionToken) return;
+          isPlayingArticle = false;
+          updatePlayButtonUI();
+          el.ttsStatusText.textContent = "本地语音出错: " + err.message;
+          showToast(err.message);
+        },
+        idx
+      );
       return;
     }
 
     if (engineMode === "auto" && Date.now() < geminiTtsCooldownUntil) {
       el.ttsStatusText.textContent = `🔊 免Key续播 (${articleLangMeta.shortLabel}) 第 ${idx + 1}/${flatSentences.length} 句（Gemini 额度冷却中）`;
-      await speakViaLocalEngine(articleAudio, sent.en, rate, articleLang, myToken, handleSentenceFinished, (err) => {
-        if (myToken !== playbackSessionToken) return;
-        isPlayingArticle = false;
-        updatePlayButtonUI();
-        showToast(err.message);
-      });
+      await speakViaLocalEngine(
+        articleAudio,
+        sent.en,
+        rate,
+        articleLang,
+        myToken,
+        handleSentenceFinished,
+        (err) => {
+          if (myToken !== playbackSessionToken) return;
+          isPlayingArticle = false;
+          updatePlayButtonUI();
+          showToast(err.message);
+        },
+        idx
+      );
       return;
     }
 
@@ -1549,10 +2045,19 @@
         el.ttsStatusText.textContent = isQuotaErr
           ? `⚠️ Gemini 额度受限，已自动切至免Key语音 (${articleLangMeta.shortLabel}) 读第 ${idx + 1} 句`
           : `⚠️ Gemini TTS 受限，已自动切至本地语音 (${articleLangMeta.shortLabel}) 读第 ${idx + 1} 句`;
-        await speakViaLocalEngine(articleAudio, sent.en, rate, articleLang, myToken, handleSentenceFinished, () => {
-          isPlayingArticle = false;
-          updatePlayButtonUI();
-        });
+        await speakViaLocalEngine(
+          articleAudio,
+          sent.en,
+          rate,
+          articleLang,
+          myToken,
+          handleSentenceFinished,
+          () => {
+            isPlayingArticle = false;
+            updatePlayButtonUI();
+          },
+          idx
+        );
       } else {
         isPlayingArticle = false;
         updatePlayButtonUI();
@@ -1656,7 +2161,7 @@
       el.selectedPhraseRow.classList.remove("hidden");
 
       const rect = range.getBoundingClientRect();
-      const toolbarWidth = 310;
+      const toolbarWidth = Math.min(480, window.innerWidth - 24);
       const left = Math.max(12, Math.min(window.innerWidth - toolbarWidth - 12, rect.left + rect.width / 2 - toolbarWidth / 2));
       const top = Math.max(60, rect.top - 46);
       el.selectionToolbar.style.left = `${left}px`;
@@ -1665,13 +2170,90 @@
     }, 10);
   });
 
+  document.addEventListener("mousedown", (e) => {
+    if (
+      el.vocabHitPopover &&
+      !el.vocabHitPopover.classList.contains("hidden") &&
+      !e.target.closest("#vocabHitPopover") &&
+      !e.target.closest(".ed-vocab-hit")
+    ) {
+      hideVocabHitPopover();
+    }
+  });
+
   el.btnClearSelection.addEventListener("click", clearSelectedPhrase);
+
+  // P2 #10: Inline multi-color sentence highlights & personal notes
+  async function toggleSentenceHighlightColor(sentIdx, colorName) {
+    if (!currentArticle || sentIdx < 0 || sentIdx >= flatSentences.length) return;
+    if (!currentArticle.annotations || typeof currentArticle.annotations !== "object") {
+      currentArticle.annotations = {};
+    }
+    const key = String(sentIdx);
+    const cur = currentArticle.annotations[key] || {};
+    if (cur.color === colorName) {
+      delete cur.color;
+    } else {
+      cur.color = colorName;
+    }
+    if (!cur.color && !cur.note) {
+      delete currentArticle.annotations[key];
+    } else {
+      currentArticle.annotations[key] = cur;
+    }
+    window.getSelection()?.removeAllRanges();
+    clearSelectedPhrase();
+    await saveArticleToDisk(currentArticle);
+    renderCurrentArticleBody();
+    updateAnchorSentenceUI(currentSentenceIdx, false, false);
+  }
+
+  async function promptAndSaveSentenceNote(sentIdx) {
+    if (!currentArticle || sentIdx < 0 || sentIdx >= flatSentences.length) return;
+    if (!currentArticle.annotations || typeof currentArticle.annotations !== "object") {
+      currentArticle.annotations = {};
+    }
+    const key = String(sentIdx);
+    const cur = currentArticle.annotations[key] || {};
+    const input = window.prompt(
+      `📝 为第 #${sentIdx + 1} 句添加或修改个人精读批注（留空确定可清除批注）：`,
+      cur.note || ""
+    );
+    if (input === null) return;
+    const trimmed = input.trim();
+    if (!trimmed) {
+      delete cur.note;
+    } else {
+      cur.note = trimmed;
+      if (!cur.color) cur.color = "yellow";
+    }
+    if (!cur.color && !cur.note) {
+      delete currentArticle.annotations[key];
+    } else {
+      currentArticle.annotations[key] = cur;
+    }
+    window.getSelection()?.removeAllRanges();
+    clearSelectedPhrase();
+    await saveArticleToDisk(currentArticle);
+    renderCurrentArticleBody();
+    updateAnchorSentenceUI(currentSentenceIdx, false, false);
+    showToast(trimmed ? "📝 已保存句子批注" : "已清除句子批注");
+  }
 
   el.selectionToolbar.querySelectorAll("[data-sel-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const action = btn.getAttribute("data-sel-action");
       const phrase = selectedPhrase;
       el.selectionToolbar.classList.add("hidden");
+
+      if (action === "hl-yellow" || action === "hl-green" || action === "hl-red") {
+        toggleSentenceHighlightColor(currentSentenceIdx, action.replace("hl-", ""));
+        return;
+      }
+      if (action === "note") {
+        promptAndSaveSentenceNote(currentSentenceIdx);
+        return;
+      }
       if (!phrase) return;
 
       if (action === "grammar") {
@@ -1803,6 +2385,12 @@
         audioWavBase64,
         mode,
         recentHistory: currentArticle.chatHistory,
+        onStreamDelta: (partialMarkdown) => {
+          loadingBubble.innerHTML = `<div class="msg-markdown">${renderSimpleMarkdown(
+            partialMarkdown
+          )}<span class="stream-cursor"></span></div>`;
+          el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+        },
       });
 
       const displayUserQ = audioWavBase64
@@ -1881,7 +2469,23 @@
     showToast("已取消本次录音");
   }
 
-  // Vocabulary Notebook & Anki/Markdown Export
+  // Vocabulary Notebook, Spaced Repetition (SRS) Cloze Flashcards & Anki/Markdown Export
+  function getDueSrsCards(includeAll = false) {
+    const nowMs = Date.now();
+    return vocabList.filter((v) => {
+      if (includeAll) return true;
+      if (!v.nextReviewAt) return true;
+      const dueMs = Date.parse(v.nextReviewAt);
+      return Number.isNaN(dueMs) || dueMs <= nowMs;
+    });
+  }
+
+  function updateSrsDueBadge() {
+    if (!el.srsDueBadge) return;
+    const dueCount = getDueSrsCards(false).length;
+    el.srsDueBadge.textContent = String(dueCount);
+  }
+
   function addVocabEntry(entry) {
     const exists = vocabList.some(
       (v) => v.word.toLowerCase() === entry.word.toLowerCase() && v.source_sentence === entry.source_sentence
@@ -1897,24 +2501,141 @@
       source_sentence: entry.source_sentence || "",
       article_title: entry.article_title || "",
       addedAt: new Date().toISOString(),
+      srsLevel: 0,
+      reviewCount: 0,
+      nextReviewAt: new Date().toISOString(),
     });
     saveVocabToDisk();
+    updateSrsDueBadge();
+    refreshSentenceVocabHighlights();
     showToast(`⭐ 已加入生词本：${entry.word}`);
   }
 
-  function renderVocabModal() {
+  function switchVocabModalMode(mode) {
+    vocabViewMode = mode === "srs" ? "srs" : "list";
+    el.btnVocabModeList?.classList.toggle("active", vocabViewMode === "list");
+    el.btnVocabModeSrs?.classList.toggle("active", vocabViewMode === "srs");
+    el.vocabListContainer?.classList.toggle("hidden", vocabViewMode !== "list");
+    el.vocabSrsContainer?.classList.toggle("hidden", vocabViewMode !== "srs");
+    if (vocabViewMode === "srs") {
+      startSrsReviewSession(false);
+    } else {
+      renderVocabListItems();
+    }
+  }
+
+  function buildClozeSentenceHtml(sentence, targetWord) {
+    const rawSent = String(sentence || "").trim();
+    const rawWord = String(targetWord || "").trim();
+    if (!rawSent || !rawWord) {
+      return `<span class="srs-cloze-blank">______</span>`;
+    }
+    const lowerSent = rawSent.toLowerCase();
+    const lowerWord = rawWord.toLowerCase();
+    const pos = lowerSent.indexOf(lowerWord);
+    if (pos === -1) {
+      return `${escapeHtml(rawSent)} <br/><span class="srs-cloze-blank">______</span>`;
+    }
+    const before = escapeHtml(rawSent.slice(0, pos));
+    const after = escapeHtml(rawSent.slice(pos + rawWord.length));
+    return `${before}<span class="srs-cloze-blank">______</span>${after}`;
+  }
+
+  function startSrsReviewSession(practiceAll = false) {
+    srsPracticeAllMode = practiceAll;
+    srsQueue = getDueSrsCards(practiceAll).slice();
+    renderNextSrsCard();
+  }
+
+  function renderNextSrsCard() {
+    updateSrsDueBadge();
+    if (!el.srsCardBox) return;
+    if (vocabList.length === 0) {
+      el.srsProgressText.textContent = "生词本暂无词条";
+      el.btnSrsPracticeAll?.classList.add("hidden");
+      el.srsClozeSentence.textContent = "生词本暂无词条";
+      el.srsMeaningHint.textContent = "在精读文章时划选生词或收藏外教提炼词条后，即可开启语境填空闪卡复习！";
+      el.srsAnswerReveal?.classList.add("hidden");
+      el.btnSrsShowAnswer?.classList.add("hidden");
+      el.srsGradeBtns?.classList.add("hidden");
+      return;
+    }
+
+    if (srsQueue.length === 0) {
+      el.srsProgressText.textContent = "🎉 今日待复习词卡已全部完成！";
+      el.btnSrsPracticeAll?.classList.remove("hidden");
+      el.srsClozeSentence.innerHTML = "🎉 今日记忆队列已清空！";
+      el.srsMeaningHint.textContent = "间隔重复算法已为你安排好下次最佳复习时间，也可点击右上角提前练习全部词卡。";
+      el.srsAnswerReveal?.classList.add("hidden");
+      el.btnSrsShowAnswer?.classList.add("hidden");
+      el.srsGradeBtns?.classList.add("hidden");
+      return;
+    }
+
+    el.btnSrsPracticeAll?.classList.add("hidden");
+    srsCurrentCard = srsQueue[0];
+    const lvl = srsCurrentCard.srsLevel || 0;
+    el.srsProgressText.textContent = `${srsPracticeAllMode ? "全量练习" : "今日待复习"}剩余 ${srsQueue.length} 张 · 当前熟练度 Lv.${lvl}/5`;
+    el.srsClozeSentence.innerHTML = buildClozeSentenceHtml(
+      srsCurrentCard.source_sentence,
+      srsCurrentCard.word
+    );
+    el.srsMeaningHint.textContent = `💡 释义提示：${srsCurrentCard.meaning_zh || "回忆原句中的核心表达"}`;
+    el.srsAnswerWord.textContent = srsCurrentCard.word || "";
+    el.srsFullSentence.textContent = srsCurrentCard.source_sentence
+      ? `原句：${srsCurrentCard.source_sentence}`
+      : srsCurrentCard.article_title
+      ? `来源：《${srsCurrentCard.article_title}》`
+      : "";
+    el.srsAnswerReveal?.classList.add("hidden");
+    el.btnSrsShowAnswer?.classList.remove("hidden");
+    el.srsGradeBtns?.classList.add("hidden");
+  }
+
+  function gradeCurrentSrsCard(grade) {
+    if (!srsCurrentCard) return;
+    const card = srsQueue.shift();
+    if (!card) return;
+    const now = Date.now();
+    card.reviewCount = (card.reviewCount || 0) + 1;
+
+    if (grade === "again") {
+      card.srsLevel = 0;
+      card.nextReviewAt = new Date(now + 60 * 1000).toISOString();
+      srsQueue.push(card);
+    } else if (grade === "hard") {
+      card.srsLevel = Math.max(1, card.srsLevel || 1);
+      card.nextReviewAt = new Date(now + 12 * 3600 * 1000).toISOString();
+    } else {
+      const intervalsDays = [1, 3, 7, 15, 30, 60];
+      const nextLvl = Math.min(5, (card.srsLevel || 0) + 1);
+      card.srsLevel = nextLvl;
+      card.nextReviewAt = new Date(now + intervalsDays[nextLvl - 1] * 86400 * 1000).toISOString();
+    }
+
+    saveVocabToDisk();
+    renderNextSrsCard();
+  }
+
+  function renderVocabListItems() {
     el.vocabTotalInfo.textContent = `共 ${vocabList.length} 条收藏`;
+    updateSrsDueBadge();
     if (vocabList.length === 0) {
       el.vocabListContainer.innerHTML = `<div class="chat-empty">暂无收藏词句。在文章中划选词组或点击外教答复下的「⭐ 收藏」即可添加。</div>`;
       return;
     }
 
     el.vocabListContainer.innerHTML = vocabList
-      .map(
-        (v, idx) => `
+      .map((v, idx) => {
+        const lvl = v.srsLevel || 0;
+        const srsTag = lvl > 0 ? `<span class="badge-done">SRS Lv.${lvl}</span>` : `<span class="badge-page">待复习</span>`;
+        return `
       <div class="vocab-row-card">
         <div class="vocab-card-top">
-          <span class="vocab-word">${escapeHtml(v.word)}</span>
+          <div>
+            <span class="vocab-word">${escapeHtml(v.word)}</span>
+            ${srsTag}
+          </div>
           <div>
             <button class="btn-mini" data-vlist-speak="${idx}">🔊 发音</button>
             <button class="btn-mini" data-vlist-del="${idx}">删除</button>
@@ -1923,8 +2644,8 @@
         <div class="vocab-meaning">${escapeHtml(v.meaning_zh)}</div>
         ${v.source_sentence ? `<div class="vocab-note">原句：<em>${escapeHtml(v.source_sentence)}</em></div>` : ""}
       </div>
-    `
-      )
+    `;
+      })
       .join("");
 
     el.vocabListContainer.querySelectorAll("[data-vlist-speak]").forEach((btn) => {
@@ -1939,9 +2660,21 @@
         const idx = parseInt(btn.getAttribute("data-vlist-del"), 10);
         vocabList.splice(idx, 1);
         saveVocabToDisk();
-        renderVocabModal();
+        updateSrsDueBadge();
+        refreshSentenceVocabHighlights();
+        renderVocabListItems();
       });
     });
+  }
+
+  function renderVocabModal() {
+    el.vocabTotalInfo.textContent = `共 ${vocabList.length} 条收藏`;
+    updateSrsDueBadge();
+    if (vocabViewMode === "srs") {
+      switchVocabModalMode("srs");
+    } else {
+      switchVocabModalMode("list");
+    }
   }
 
   function downloadBlobFile(filename, content, mimeType) {
@@ -2412,6 +3145,732 @@
     } catch {}
   }
 
+  // P0 #3: Original PDF Page Layout & Chart Viewer
+  async function openOriginalPdfViewer() {
+    if (!isCurrentArticleFromPdf()) {
+      showToast("当前文章并非来源于本地 PDF 文档");
+      return;
+    }
+    if (!window.pdfjsLib) {
+      showToast("PDF.js 渲染组件未就绪");
+      return;
+    }
+    const pdfName = String(currentArticle.sourceFile || "").trim();
+    if (el.pdfOriginFileName) el.pdfOriginFileName.textContent = pdfName;
+    if (el.pdfOriginLoading) {
+      el.pdfOriginLoading.textContent = `正在加载《${pdfName}》原刊版面…`;
+      el.pdfOriginLoading.classList.remove("hidden");
+    }
+    openModal("pdfOriginModal");
+
+    try {
+      let pdfDoc = originPdfDocCache.get(pdfName);
+      if (!pdfDoc) {
+        const res = await fetch(`/api/pdfs/${encodeURIComponent(pdfName)}`);
+        if (!res.ok) {
+          throw new Error(`本地 pdfs/ 目录中未找到 ${pdfName} (HTTP ${res.status})`);
+        }
+        const buf = await res.arrayBuffer();
+        pdfDoc = await window.pdfjsLib.getDocument({ data: buf }).promise;
+        originPdfDocCache.set(pdfName, pdfDoc);
+      }
+      originPdfActiveDoc = pdfDoc;
+      originPdfActiveName = pdfName;
+      const startPage =
+        currentArticle.pageNumber && currentArticle.pageNumber < 999 ? currentArticle.pageNumber : 1;
+      originPdfCurrentPage = Math.max(1, Math.min(pdfDoc.numPages, startPage));
+      await renderOriginPdfPage();
+    } catch (err) {
+      if (el.pdfOriginLoading) {
+        el.pdfOriginLoading.textContent = "❌ " + err.message;
+        el.pdfOriginLoading.classList.remove("hidden");
+      }
+      showToast(err.message, 4500);
+    }
+  }
+
+  async function renderOriginPdfPage() {
+    if (!originPdfActiveDoc || !el.pdfOriginCanvas) return;
+    const myRender = ++originPdfRenderToken;
+    const total = originPdfActiveDoc.numPages;
+    originPdfCurrentPage = Math.max(1, Math.min(total, originPdfCurrentPage));
+    if (el.pdfOriginPageLabel) {
+      el.pdfOriginPageLabel.textContent = `第 ${originPdfCurrentPage} / ${total} 页`;
+    }
+    if (el.pdfOriginZoomLabel) {
+      el.pdfOriginZoomLabel.textContent = `${Math.round(originPdfZoom * 100)}%`;
+    }
+    if (el.btnPdfOriginPrev) el.btnPdfOriginPrev.disabled = originPdfCurrentPage <= 1;
+    if (el.btnPdfOriginNext) el.btnPdfOriginNext.disabled = originPdfCurrentPage >= total;
+    if (el.pdfOriginLoading) {
+      el.pdfOriginLoading.textContent = `正在渲染第 ${originPdfCurrentPage} 页…`;
+      el.pdfOriginLoading.classList.remove("hidden");
+    }
+
+    try {
+      const page = await originPdfActiveDoc.getPage(originPdfCurrentPage);
+      if (myRender !== originPdfRenderToken) return;
+      const viewport = page.getViewport({ scale: originPdfZoom });
+      const ctx = el.pdfOriginCanvas.getContext("2d");
+      el.pdfOriginCanvas.width = Math.floor(viewport.width);
+      el.pdfOriginCanvas.height = Math.floor(viewport.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      if (myRender === originPdfRenderToken && el.pdfOriginLoading) {
+        el.pdfOriginLoading.classList.add("hidden");
+      }
+    } catch (err) {
+      if (el.pdfOriginLoading) {
+        el.pdfOriginLoading.textContent = "渲染失败: " + err.message;
+      }
+    }
+  }
+
+  // P1 #5: AI Shadowing & Pronunciation Studio
+  function resetShadowingRecordingState() {
+    if (isShadowRecording && window.VoiceRecorder.getIsRecording()) {
+      window.VoiceRecorder.cancelRecording();
+    }
+    isShadowRecording = false;
+    if (lastShadowBlobUrl) {
+      URL.revokeObjectURL(lastShadowBlobUrl);
+      lastShadowBlobUrl = "";
+    }
+    lastShadowWavBase64 = "";
+    if (el.btnShadowRecord) {
+      el.btnShadowRecord.classList.remove("recording");
+      el.btnShadowRecord.textContent = "🎙️ 开始跟读";
+    }
+    if (el.btnShadowPlayMine) el.btnShadowPlayMine.disabled = true;
+    if (el.btnShadowAiEval) el.btnShadowAiEval.disabled = true;
+    if (el.shadowEvalResult) {
+      el.shadowEvalResult.innerHTML = "";
+      el.shadowEvalResult.classList.add("hidden");
+    }
+    if (el.shadowStatusHint) {
+      el.shadowStatusHint.textContent =
+        "点击「开始跟读」朗读上方锚定句，录完可对比原音并由 AI 逐词纠音打分";
+    }
+  }
+
+  async function toggleShadowRecording() {
+    if (!currentArticle || !flatSentences[currentSentenceIdx]) return;
+    if (!isShadowRecording) {
+      if (window.VoiceRecorder.getIsRecording()) {
+        cancelVoiceRecording();
+      }
+      stopAllPlayback();
+      try {
+        await window.VoiceRecorder.startRecording();
+        isShadowRecording = true;
+        el.btnShadowRecord?.classList.add("recording");
+        if (el.btnShadowRecord) el.btnShadowRecord.textContent = "⏹ 停止录音";
+        if (el.shadowStatusHint) {
+          el.shadowStatusHint.textContent = "🎙️ 正在录制你的跟读… 读完请再点一次「⏹ 停止录音」";
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else {
+      isShadowRecording = false;
+      el.btnShadowRecord?.classList.remove("recording");
+      if (el.btnShadowRecord) el.btnShadowRecord.textContent = "🎙️ 重新跟读";
+      try {
+        const wavRes = await window.VoiceRecorder.stopRecording();
+        if (!wavRes || !wavRes.base64) {
+          throw new Error("未采集到有效语音，请重试");
+        }
+        lastShadowWavBase64 = wavRes.base64;
+        if (lastShadowBlobUrl) URL.revokeObjectURL(lastShadowBlobUrl);
+        const bin = atob(wavRes.base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        lastShadowBlobUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+        if (el.btnShadowPlayMine) el.btnShadowPlayMine.disabled = false;
+        if (el.btnShadowAiEval) el.btnShadowAiEval.disabled = false;
+        if (el.shadowStatusHint) {
+          el.shadowStatusHint.textContent = `✅ 跟读录音已就绪（${(wavRes.durationSec || 0).toFixed(
+            1
+          )}s）！可点击「🗣️ 我的录音」对比或点「✨ AI 纠音评分」`;
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+  }
+
+  async function runShadowPronunciationEval() {
+    if (!requireApiKeyOrOpenSettings()) return;
+    const sent = flatSentences[currentSentenceIdx];
+    if (!sent || !lastShadowWavBase64) {
+      showToast("请先录制当前锚定句的跟读音频");
+      return;
+    }
+    if (el.btnShadowAiEval) el.btnShadowAiEval.disabled = true;
+    if (el.shadowEvalResult) {
+      el.shadowEvalResult.classList.remove("hidden");
+      el.shadowEvalResult.textContent = "🎧 AI 语音教练正在逐词对比发音、重音与连读节奏…";
+    }
+    try {
+      const ev = await window.GeminiService.evaluatePronunciation({
+        targetSentence: sent.en,
+        lang: currentArticle?.lang || "en-GB",
+        audioWavBase64: lastShadowWavBase64,
+      });
+      const score = Math.max(1, Math.min(5, Math.round(Number(ev?.overall_score) || 4)));
+      const stars = "★".repeat(score) + "☆".repeat(5 - score);
+      const acc = Math.max(0, Math.min(100, Math.round(Number(ev?.accuracy_pct) || 85)));
+      const tipsHtml = Array.isArray(ev?.word_tips) && ev.word_tips.length
+        ? ev.word_tips
+            .map(
+              (t) =>
+                `<div class="shadow-tip-item"><strong>🔹 ${escapeHtml(t.word)}</strong>：${escapeHtml(
+                  t.issue_zh
+                )} → <em>${escapeHtml(t.tip_zh)}</em></div>`
+            )
+            .join("")
+        : `<div class="shadow-tip-item">✅ 单词吐字清晰准确，未发现明显发音偏差！</div>`;
+
+      el.shadowEvalResult.innerHTML = `
+        <div class="shadow-score-row">
+          <span class="shadow-stars">${stars} (${score}/5)</span>
+          <span>准确度 <strong>${acc}%</strong></span>
+        </div>
+        ${ev?.transcript_heard ? `<div><strong>👂 识别到的朗读：</strong><em>${escapeHtml(ev.transcript_heard)}</em></div>` : ""}
+        ${ev?.prosody_feedback_zh ? `<div style="margin-top:4px;"><strong>🎵 语调与节奏建议：</strong>${escapeHtml(ev.prosody_feedback_zh)}</div>` : ""}
+        ${tipsHtml}
+        ${ev?.encouragement_zh ? `<div class="muted-small" style="margin-top:6px;">💬 ${escapeHtml(ev.encouragement_zh)}</div>` : ""}
+      `;
+    } catch (err) {
+      if (el.shadowEvalResult) {
+        el.shadowEvalResult.textContent = "❌ 评测失败: " + err.message;
+      }
+      showToast(err.message);
+    } finally {
+      if (el.btnShadowAiEval && lastShadowWavBase64) el.btnShadowAiEval.disabled = false;
+    }
+  }
+
+  // P1 #7: Web URL One-Click Importer & EPUB Chapter Importer
+  async function runWebUrlImport() {
+    if (!requireApiKeyOrOpenSettings()) return;
+    let rawUrl = String(el.urlImportInput?.value || "").trim();
+    if (!rawUrl) {
+      showToast("请输入要导入的网页文章链接 URL");
+      return;
+    }
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      rawUrl = "https://" + rawUrl;
+    }
+    const customTitle = String(el.urlTitleInput?.value || "").trim();
+
+    if (el.btnStartUrlImport) el.btnStartUrlImport.disabled = true;
+    if (el.urlImportStatus) el.urlImportStatus.textContent = "🌐 正在抓取网页并净化广告与导航栏…";
+
+    try {
+      const fetchRes = await fetch("/api/fetch-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: rawUrl }),
+      });
+      const fetched = await fetchRes.json().catch(() => ({}));
+      if (!fetchRes.ok || !fetched.ok || !fetched.text) {
+        throw new Error(fetched.error || `抓取网页失败 (HTTP ${fetchRes.status})`);
+      }
+
+      if (el.urlImportStatus) {
+        el.urlImportStatus.textContent = `✨ 已提取正文 (${fetched.text.length} 字符)，正在调用 AI 分句翻译与评级…`;
+      }
+      const art = await window.GeminiService.parseRawTextArticle(
+        fetched.text,
+        customTitle || fetched.title || ""
+      );
+      const record = {
+        id: "doc_url_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+        sourceFile: fetched.domain || "Web URL",
+        sourceUrl: fetched.url || rawUrl,
+        issueTitle: fetched.domain || "Web Articles",
+        pageRange: "Web",
+        createdAt: new Date().toISOString(),
+        lang: art.lang || "",
+        category: art.category || "News & Magazines",
+        section: art.section || fetched.domain || "Web",
+        title: art.title || customTitle || fetched.title || "Web Article",
+        subtitle: art.subtitle || "",
+        summary_zh: art.summary_zh || "",
+        difficulty: normalizeDifficulty(art.difficulty),
+        difficulty_reason: String(art.difficulty_reason || "").trim(),
+        tags: Array.isArray(art.tags) ? art.tags : [],
+        paragraphs: art.paragraphs || [],
+        vocabulary: art.vocabulary || [],
+        chatHistory: [],
+      };
+      normalizeArticleRecord(record);
+      await saveArticleToDisk(record);
+      articles.unshift(record);
+      if (el.urlImportInput) el.urlImportInput.value = "";
+      if (el.urlTitleInput) el.urlTitleInput.value = "";
+      if (el.urlImportStatus) el.urlImportStatus.textContent = "";
+      closeModal("importModal");
+      selectArticle(record.id, true);
+      showToast(`🎉 网页文章《${record.title}》已导入并完成分句精讲！`);
+    } catch (err) {
+      if (el.urlImportStatus) el.urlImportStatus.textContent = "❌ " + err.message;
+      showToast(err.message, 4500);
+    } finally {
+      if (el.btnStartUrlImport) el.btnStartUrlImport.disabled = false;
+    }
+  }
+
+  async function handleEpubFileSelected(file) {
+    if (!file) return;
+    if (el.epubImportStatus) el.epubImportStatus.textContent = "📕 正在解包并提取 EPUB 章节结构…";
+    try {
+      const res = await fetch("/api/parse-epub", {
+        method: "POST",
+        headers: { "Content-Type": "application/epub+zip" },
+        body: file,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !Array.isArray(data.chapters)) {
+        throw new Error(data.error || `解析 EPUB 失败 (HTTP ${res.status})`);
+      }
+      loadedEpubData = {
+        fileName: file.name || "book.epub",
+        bookTitle: data.bookTitle || file.name.replace(/\.epub$/i, ""),
+        creator: data.creator || "",
+        lang: data.lang || "",
+        chapters: data.chapters,
+      };
+      el.epubWorkspace?.classList.remove("hidden");
+      if (el.epubBookTitleLabel) el.epubBookTitleLabel.textContent = loadedEpubData.bookTitle;
+      if (el.epubMetaLabel) {
+        el.epubMetaLabel.textContent = ` · 共 ${data.chapters.length} 个可读章节${
+          loadedEpubData.creator ? " · " + loadedEpubData.creator : ""
+        }`;
+      }
+      if (el.epubChapterList) {
+        el.epubChapterList.innerHTML = data.chapters
+          .map(
+            (ch, idx) => `
+          <label class="epub-chapter-item">
+            <input type="checkbox" class="epub-ch-chk" data-ch-idx="${idx}" ${idx < 5 ? "checked" : ""} />
+            <span class="badge-page">Ch.${ch.index}</span>
+            <span class="epub-chapter-title">${escapeHtml(ch.title)}</span>
+            <span class="muted-small">${ch.charCount} 字/词</span>
+          </label>`
+          )
+          .join("");
+      }
+      if (el.epubImportStatus) {
+        el.epubImportStatus.textContent = `已识别 ${data.chapters.length} 章（默认勾选前 ${Math.min(
+          5,
+          data.chapters.length
+        )} 章，可自由调整后批量解析入架）`;
+      }
+    } catch (err) {
+      if (el.epubImportStatus) el.epubImportStatus.textContent = "❌ " + err.message;
+      showToast("读取 EPUB 失败: " + err.message, 4500);
+    }
+  }
+
+  async function runEpubSelectedImport() {
+    if (!requireApiKeyOrOpenSettings()) return;
+    if (!loadedEpubData || !Array.isArray(loadedEpubData.chapters)) {
+      showToast("请先选择一个 .epub 电子书文件");
+      return;
+    }
+    if (isPdfParsingActive) {
+      showToast("当前已有批量导入任务正在运行，请先等待完成或停止");
+      return;
+    }
+    const checkedIndices = Array.from(
+      el.epubChapterList?.querySelectorAll(".epub-ch-chk:checked") || []
+    ).map((chk) => parseInt(chk.getAttribute("data-ch-idx"), 10));
+
+    if (checkedIndices.length === 0) {
+      showToast("请至少勾选一个要导入的 EPUB 章节");
+      return;
+    }
+
+    isPdfParsingActive = true;
+    pdfParseCancelRequested = false;
+    if (el.btnStartEpubImport) el.btnStartEpubImport.disabled = true;
+    let addedCount = 0;
+
+    try {
+      for (let i = 0; i < checkedIndices.length; i++) {
+        if (pdfParseCancelRequested) break;
+        const ch = loadedEpubData.chapters[checkedIndices[i]];
+        if (!ch) continue;
+        if (isDuplicateParsedArticle(loadedEpubData.fileName, ch.title)) {
+          continue;
+        }
+        const msg = `EPUB《${loadedEpubData.bookTitle}》· 第 ${i + 1}/${checkedIndices.length} 章：《${ch.title}》`;
+        setAutoImportProgress({
+          active: true,
+          text: msg,
+          pct: Math.round(((i + 0.3) / checkedIndices.length) * 100),
+        });
+        if (el.epubImportStatus) el.epubImportStatus.textContent = `⏳ 正在解析 ${msg}…`;
+
+        try {
+          const art = await window.GeminiService.parseRawTextArticle(ch.text, ch.title);
+          const record = {
+            id: "doc_epub_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+            sourceFile: loadedEpubData.fileName,
+            issueTitle: loadedEpubData.bookTitle,
+            pageRange: `Ch.${ch.index}`,
+            pageNumber: ch.index,
+            createdAt: new Date().toISOString(),
+            lang: art.lang || loadedEpubData.lang || "",
+            category: art.category || "Books & Essays",
+            section: loadedEpubData.bookTitle,
+            title: art.title || ch.title,
+            subtitle: art.subtitle || "",
+            summary_zh: art.summary_zh || "",
+            difficulty: normalizeDifficulty(art.difficulty),
+            difficulty_reason: String(art.difficulty_reason || "").trim(),
+            tags: Array.isArray(art.tags) ? art.tags : [],
+            paragraphs: art.paragraphs || [],
+            vocabulary: art.vocabulary || [],
+            chatHistory: [],
+          };
+          normalizeArticleRecord(record);
+          await saveArticleToDisk(record);
+          articles.unshift(record);
+          addedCount++;
+          renderArticleShelf();
+        } catch (chErr) {
+          console.warn("EPUB chapter parse failed:", ch.title, chErr);
+        }
+      }
+
+      if (addedCount > 0) {
+        showToast(`🎉 成功导入《${loadedEpubData.bookTitle}》的 ${addedCount} 个章节到书架！`, 5000);
+        if (!pdfParseCancelRequested) {
+          closeModal("importModal");
+          switchMainView("shelf");
+        }
+      } else {
+        showToast("所选章节已在书架中或未能提取新章节");
+      }
+    } finally {
+      isPdfParsingActive = false;
+      pdfParseCancelRequested = false;
+      if (el.btnStartEpubImport) el.btnStartEpubImport.disabled = false;
+      setAutoImportProgress({ active: false });
+      if (el.epubImportStatus) {
+        el.epubImportStatus.textContent = `导入完成（本次新增 ${addedCount} 章）`;
+      }
+    }
+  }
+
+  // P2 #8: Post-Reading Active Output Loop (Comprehension Quiz + Sentence Writing Grading)
+  function switchPracticeTab(tabName) {
+    const active = tabName === "writing" ? "writing" : "quiz";
+    document.querySelectorAll("[data-practice-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-practice-tab") === active);
+    });
+    document.getElementById("practiceTabQuiz")?.classList.toggle("hidden", active !== "quiz");
+    document.getElementById("practiceTabWriting")?.classList.toggle("hidden", active !== "writing");
+  }
+
+  function openPracticeModal(defaultTab = "quiz") {
+    if (!currentArticle) return;
+    if (el.practiceArticleTitle) el.practiceArticleTitle.textContent = currentArticle.title;
+    switchPracticeTab(defaultTab);
+
+    // Populate cached quiz if already generated for this article
+    if (currentArticle.quizData && Array.isArray(currentArticle.quizData.questions)) {
+      renderQuizCards(currentArticle.quizData.questions);
+      if (el.btnGenerateQuiz) el.btnGenerateQuiz.textContent = "🔄 重新出题";
+    } else if (el.quizContainer) {
+      el.quizContainer.innerHTML = `<div class="chat-empty">点击右上角「✨ 生成理解自测题」，AI 将基于《${escapeHtml(
+        currentArticle.title
+      )}》即时出 3 道深度阅读理解题。</div>`;
+      if (el.btnGenerateQuiz) el.btnGenerateQuiz.textContent = "✨ 生成理解自测题";
+    }
+
+    // Populate target vocabulary chips for sentence-making
+    if (el.writingTargetChips) {
+      const candidateWords = [];
+      const seen = new Set();
+      for (const v of currentArticle.vocabulary || []) {
+        const w = String(v.word || "").trim();
+        if (w && !seen.has(w.toLowerCase())) {
+          seen.add(w.toLowerCase());
+          candidateWords.push({ word: w, hint: v.meaning_zh || "" });
+        }
+      }
+      for (const v of vocabList) {
+        if (v.article_title === currentArticle.title) {
+          const w = String(v.word || "").trim();
+          if (w && !seen.has(w.toLowerCase())) {
+            seen.add(w.toLowerCase());
+            candidateWords.push({ word: w, hint: v.meaning_zh || "" });
+          }
+        }
+      }
+
+      if (candidateWords.length === 0) {
+        el.writingTargetChips.innerHTML = `<span class="muted-small">本文暂无预设词汇卡，你也可以直接在下方自由造句并提交批改。</span>`;
+      } else {
+        el.writingTargetChips.innerHTML = candidateWords
+          .slice(0, 10)
+          .map(
+            (item, idx) =>
+              `<button type="button" class="writing-chip ${idx < 2 ? "selected" : ""}" data-target-word="${escapeHtml(
+                item.word
+              )}" title="${escapeHtml(item.hint)}">${escapeHtml(item.word)}</button>`
+          )
+          .join("");
+        el.writingTargetChips.querySelectorAll(".writing-chip").forEach((chip) => {
+          chip.addEventListener("click", () => chip.classList.toggle("selected"));
+        });
+      }
+    }
+
+    openModal("practiceModal");
+  }
+
+  function renderQuizCards(questions) {
+    if (!el.quizContainer || !Array.isArray(questions)) return;
+    let answeredCount = 0;
+    let correctCount = 0;
+    const letters = ["A", "B", "C", "D"];
+
+    el.quizContainer.innerHTML = questions
+      .map(
+        (q, qIdx) => `
+      <div class="quiz-card" data-q-card="${qIdx}">
+        <div class="quiz-q-title">Q${qIdx + 1}. ${escapeHtml(q.question_zh)}</div>
+        <div class="quiz-options">
+          ${(q.options || [])
+            .map(
+              (opt, oIdx) => `
+            <button type="button" class="quiz-opt-btn" data-q-idx="${qIdx}" data-opt-idx="${oIdx}">
+              <strong>${letters[oIdx] || oIdx + 1}.</strong> ${escapeHtml(opt)}
+            </button>`
+            )
+            .join("")}
+        </div>
+        <div class="quiz-explanation hidden" id="quizExp_${qIdx}">
+          <strong>💡 解析：</strong>${escapeHtml(q.explanation_zh || "")}
+        </div>
+      </div>`
+      )
+      .join("");
+
+    el.quizContainer.querySelectorAll(".quiz-opt-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qIdx = parseInt(btn.getAttribute("data-q-idx"), 10);
+        const oIdx = parseInt(btn.getAttribute("data-opt-idx"), 10);
+        const q = questions[qIdx];
+        if (!q) return;
+        const ansIdx = Number(q.answer_index) || 0;
+        const cardEl = el.quizContainer.querySelector(`[data-q-card="${qIdx}"]`);
+        if (!cardEl) return;
+
+        cardEl.querySelectorAll(".quiz-opt-btn").forEach((b, idx) => {
+          b.disabled = true;
+          if (idx === ansIdx) b.classList.add("correct");
+          else if (idx === oIdx && oIdx !== ansIdx) b.classList.add("wrong");
+        });
+        document.getElementById(`quizExp_${qIdx}`)?.classList.remove("hidden");
+
+        answeredCount++;
+        if (oIdx === ansIdx) correctCount++;
+        if (answeredCount === questions.length) {
+          showToast(`🎯 自测完成！答对 ${correctCount} / ${questions.length} 题`);
+        }
+      });
+    });
+  }
+
+  async function generateAndRenderQuiz() {
+    if (!requireApiKeyOrOpenSettings() || !currentArticle) return;
+    if (el.btnGenerateQuiz) el.btnGenerateQuiz.disabled = true;
+    if (el.quizContainer) {
+      el.quizContainer.innerHTML = `<div class="chat-empty">🧠 AI 正在基于全文主旨、逻辑细节与核心句法设计 3 道阅读理解题…</div>`;
+    }
+    try {
+      const res = await window.GeminiService.generateArticleQuiz(currentArticle);
+      if (!res || !Array.isArray(res.questions) || res.questions.length === 0) {
+        throw new Error("未生成有效题目，请重试");
+      }
+      currentArticle.quizData = res;
+      await saveArticleToDisk(currentArticle);
+      renderQuizCards(res.questions);
+      if (el.btnGenerateQuiz) el.btnGenerateQuiz.textContent = "🔄 重新出题";
+    } catch (err) {
+      if (el.quizContainer) {
+        el.quizContainer.innerHTML = `<div class="chat-empty">❌ 出题失败：${escapeHtml(err.message)}</div>`;
+      }
+      showToast(err.message);
+    } finally {
+      if (el.btnGenerateQuiz) el.btnGenerateQuiz.disabled = false;
+    }
+  }
+
+  async function runSentenceWritingGrade() {
+    if (!requireApiKeyOrOpenSettings() || !currentArticle) return;
+    const text = String(el.writingInput?.value || "").trim();
+    if (text.length < 4) {
+      showToast("请先输入你造的句子");
+      return;
+    }
+    const targetWords = Array.from(
+      el.writingTargetChips?.querySelectorAll(".writing-chip.selected") || []
+    ).map((b) => b.getAttribute("data-target-word") || "");
+
+    if (el.btnGradeWriting) el.btnGradeWriting.disabled = true;
+    if (el.writingStatus) el.writingStatus.textContent = "✍️ AI 写作外教正在批改语法搭配并润色…";
+    if (el.writingResultBox) el.writingResultBox.classList.add("hidden");
+
+    try {
+      const res = await window.GeminiService.gradeSentenceWriting({
+        articleTitle: currentArticle.title,
+        lang: currentArticle.lang || "en-GB",
+        targetWords,
+        userSentences: text,
+      });
+      const score = Math.max(1, Math.min(5, Math.round(Number(res?.score) || 4)));
+      const stars = "★".repeat(score) + "☆".repeat(5 - score);
+
+      if (el.writingResultBox) {
+        el.writingResultBox.classList.remove("hidden");
+        el.writingResultBox.innerHTML = `
+          <div class="shadow-score-row">
+            <span class="shadow-stars">综合评分：${stars} (${score}/5)</span>
+          </div>
+          <div class="writing-compare-box">
+            <div><strong>✅ 语法修正版：</strong>${escapeHtml(res.corrected_text || text)}
+              <button type="button" class="btn-mini" id="btnSpeakCorrected">🔊 朗读</button>
+            </div>
+          </div>
+          <div class="writing-compare-box">
+            <div><strong>✨ 母语外刊级润色：</strong>${escapeHtml(res.native_polish || "")}
+              <button type="button" class="btn-mini" id="btnSpeakPolished">🔊 朗读</button>
+            </div>
+          </div>
+          <div class="msg-markdown">${renderSimpleMarkdown(res.feedback_markdown || "")}</div>
+        `;
+        document.getElementById("btnSpeakCorrected")?.addEventListener("click", () => {
+          speakSnippet(res.corrected_text || text, false);
+        });
+        document.getElementById("btnSpeakPolished")?.addEventListener("click", () => {
+          speakSnippet(res.native_polish || text, false);
+        });
+      }
+      if (el.writingStatus) el.writingStatus.textContent = "批改完成！";
+    } catch (err) {
+      if (el.writingStatus) el.writingStatus.textContent = "❌ 批改失败: " + err.message;
+      showToast(err.message);
+    } finally {
+      if (el.btnGradeWriting) el.btnGradeWriting.disabled = false;
+    }
+  }
+
+  // P2 #10: Export Single-Article Bilingual Study Digest (.md)
+  function exportCurrentArticleStudyDigest() {
+    if (!currentArticle) return;
+    const langMeta = getLanguageMeta(currentArticle.lang);
+    const diffMeta = getDifficultyMeta(currentArticle.difficulty);
+    const lines = [];
+
+    lines.push(`# ${currentArticle.title}`);
+    if (currentArticle.subtitle) {
+      lines.push(`> *${currentArticle.subtitle}*`);
+    }
+    lines.push("");
+    lines.push(
+      `- **栏目分类**：${currentArticle.category} (${currentArticle.section || "Article"})`
+    );
+    lines.push(`- **文章语种**：${langMeta.flag} ${langMeta.label} (\`${currentArticle.lang}\`)`);
+    if (diffMeta.level) {
+      lines.push(
+        `- **难度评级**：${diffMeta.fullLabel}${
+          currentArticle.difficulty_reason ? `（${currentArticle.difficulty_reason}）` : ""
+        }`
+      );
+    }
+    lines.push(
+      `- **文献来源**：${currentArticle.issueTitle || currentArticle.sourceFile || "Custom"}${
+        currentArticle.pageRange ? ` (${currentArticle.pageRange})` : ""
+      }`
+    );
+    lines.push("");
+
+    if (currentArticle.summary_zh) {
+      lines.push("## 一、中文背景导读");
+      lines.push(currentArticle.summary_zh);
+      lines.push("");
+    }
+
+    lines.push("## 二、逐段双语精读与个人批注");
+    let sCounter = 0;
+    const annotations = currentArticle.annotations || {};
+    (currentArticle.paragraphs || []).forEach((p, pIdx) => {
+      lines.push(`### Paragraph ${pIdx + 1}`);
+      (p.sentences || []).forEach((s) => {
+        const idx = sCounter++;
+        const ann = annotations[String(idx)] || {};
+        const hlBadge =
+          ann.color === "red"
+            ? " 🔴"
+            : ann.color === "green"
+            ? " 🟢"
+            : ann.color === "yellow"
+            ? " 🟡"
+            : "";
+        lines.push(`- **[#${idx + 1}]${hlBadge}** ${s.en}`);
+        if (s.zh) {
+          lines.push(`  - 译：${s.zh}`);
+        }
+        if (ann.note) {
+          lines.push(`  - 📝 **批注**：${ann.note}`);
+        }
+      });
+      lines.push("");
+    });
+
+    if (Array.isArray(currentArticle.vocabulary) && currentArticle.vocabulary.length > 0) {
+      lines.push("## 三、核心地道词汇与表达亮点");
+      lines.push("| 词汇 / 表达 | 读音 | 语境释义 | 用法与句法解析 |");
+      lines.push("|---|---|---|---|");
+      for (const v of currentArticle.vocabulary) {
+        const cols = [v.word, v.phonetic || "-", v.meaning_zh, v.economist_usage || "-"].map((c) =>
+          String(c || "").replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ")
+        );
+        lines.push(`| **${cols[0]}** | ${cols[1]} | ${cols[2]} | ${cols[3]} |`);
+      }
+      lines.push("");
+    }
+
+    if (Array.isArray(currentArticle.chatHistory) && currentArticle.chatHistory.length > 0) {
+      lines.push("## 四、外教问答精讲记录");
+      for (const msg of currentArticle.chatHistory) {
+        if (msg.role === "user") {
+          lines.push(`### 🙋 提问${msg.anchorLabel ? `（${msg.anchorLabel}）` : ""}`);
+          lines.push(msg.text || "");
+          lines.push("");
+        } else {
+          lines.push("### 🎓 外教精讲");
+          lines.push(msg.markdown || msg.text || "");
+          lines.push("");
+        }
+      }
+    }
+
+    const safeFileTitle =
+      String(currentArticle.title || "study_digest")
+        .replace(/[\\/:*?"<>|]+/g, "_")
+        .slice(0, 60)
+        .trim() || "study_digest";
+    downloadBlobFile(`${safeFileTitle}_双语精读讲义.md`, lines.join("\n"), "text/markdown;charset=utf-8");
+    showToast("📤 已导出本文完整双语精读讲义 (.md)");
+  }
+
   // Event Bindings
   function bindEvents() {
     // Top View Navigation & Dedicated Shelf Events
@@ -2547,9 +4006,17 @@
       el.btnToggleArticleDone.addEventListener("click", async () => {
         if (!currentArticle) return;
         currentArticle.studyStatus = currentArticle.studyStatus === "done" ? "unread" : "done";
+        if (currentArticle.studyStatus === "done") {
+          currentArticle.progressPct = 100;
+        }
         await saveArticleToDisk(currentArticle);
         updateReaderDoneButton();
-        showToast(currentArticle.studyStatus === "done" ? "✓ 已标记本文为已精读" : "已恢复为未读状态");
+        showToast(
+          currentArticle.studyStatus === "done"
+            ? "✓ 已标记为已精读！可点击上方「🎯 读后巩固」自测理解与造句"
+            : "已恢复为未读状态",
+          4200
+        );
       });
     }
     if (el.btnPrevArticle) {
@@ -2601,14 +4068,107 @@
       articleAudio.playbackRate = parseFloat(el.selectSpeed.value) || 1.0;
     });
 
+    if (el.selectBrowserVoice) {
+      el.selectBrowserVoice.addEventListener("change", () => {
+        const lang = currentArticle?.lang || "en-GB";
+        saveVoicePrefForLang(lang, el.selectBrowserVoice.value);
+        showToast(
+          el.selectBrowserVoice.value
+            ? `🔊 已将 ${getLanguageMeta(lang).shortLabel} 声线设为：${el.selectBrowserVoice.value}`
+            : `🔊 已恢复 ${getLanguageMeta(lang).shortLabel} 自动优选声线`
+        );
+      });
+    }
+    if (window.speechSynthesis && typeof window.speechSynthesis.addEventListener === "function") {
+      window.speechSynthesis.addEventListener("voiceschanged", populateBrowserVoicePicker);
+    }
+
     el.btnToggleZh.addEventListener("click", () => {
       const active = document.body.classList.toggle("show-bilingual");
       el.btnToggleZh.classList.toggle("active", active);
     });
 
+    if (el.btnTogglePdfOrigin) {
+      el.btnTogglePdfOrigin.addEventListener("click", openOriginalPdfViewer);
+    }
+    if (el.btnPdfOriginPrev) {
+      el.btnPdfOriginPrev.addEventListener("click", () => {
+        originPdfCurrentPage = Math.max(1, originPdfCurrentPage - 1);
+        renderOriginPdfPage();
+      });
+    }
+    if (el.btnPdfOriginNext) {
+      el.btnPdfOriginNext.addEventListener("click", () => {
+        if (!originPdfActiveDoc) return;
+        originPdfCurrentPage = Math.min(originPdfActiveDoc.numPages, originPdfCurrentPage + 1);
+        renderOriginPdfPage();
+      });
+    }
+    if (el.btnPdfOriginZoomOut) {
+      el.btnPdfOriginZoomOut.addEventListener("click", () => {
+        originPdfZoom = Math.max(0.7, Math.round((originPdfZoom - 0.2) * 10) / 10);
+        renderOriginPdfPage();
+      });
+    }
+    if (el.btnPdfOriginZoomIn) {
+      el.btnPdfOriginZoomIn.addEventListener("click", () => {
+        originPdfZoom = Math.min(2.5, Math.round((originPdfZoom + 0.2) * 10) / 10);
+        renderOriginPdfPage();
+      });
+    }
+
+    if (el.btnPracticeModal) {
+      el.btnPracticeModal.addEventListener("click", () => openPracticeModal("quiz"));
+    }
+    document.querySelectorAll("[data-practice-tab]").forEach((tabBtn) => {
+      tabBtn.addEventListener("click", () => switchPracticeTab(tabBtn.getAttribute("data-practice-tab")));
+    });
+    if (el.btnGenerateQuiz) {
+      el.btnGenerateQuiz.addEventListener("click", generateAndRenderQuiz);
+    }
+    if (el.btnGradeWriting) {
+      el.btnGradeWriting.addEventListener("click", runSentenceWritingGrade);
+    }
+
+    if (el.btnExportArticleGuide) {
+      el.btnExportArticleGuide.addEventListener("click", exportCurrentArticleStudyDigest);
+    }
+
+    if (el.btnVocabPopSpeak) {
+      el.btnVocabPopSpeak.addEventListener("click", () => {
+        if (activePopoverVocabWord) speakSnippet(activePopoverVocabWord, false);
+      });
+    }
+
     el.btnPlayAnchor.addEventListener("click", () => {
       playSentenceAt(currentSentenceIdx, false);
     });
+
+    // Shadowing & Pronunciation Evaluation Studio
+    if (el.btnToggleShadowing) {
+      el.btnToggleShadowing.addEventListener("click", () => {
+        const hidden = el.shadowingPanel?.classList.toggle("hidden");
+        el.btnToggleShadowing.classList.toggle("active", !hidden);
+      });
+    }
+    if (el.btnShadowRecord) {
+      el.btnShadowRecord.addEventListener("click", toggleShadowRecording);
+    }
+    if (el.btnShadowPlayOrig) {
+      el.btnShadowPlayOrig.addEventListener("click", () => playSentenceAt(currentSentenceIdx, false));
+    }
+    if (el.btnShadowPlayMine) {
+      el.btnShadowPlayMine.addEventListener("click", () => {
+        if (!lastShadowBlobUrl) return;
+        stopAllPlayback();
+        tutorAudio.src = lastShadowBlobUrl;
+        tutorAudio.playbackRate = 1.0;
+        tutorAudio.play().catch((err) => showToast(err.message));
+      });
+    }
+    if (el.btnShadowAiEval) {
+      el.btnShadowAiEval.addEventListener("click", runShadowPronunciationEval);
+    }
 
     // Quick Tutor Chips
     document.querySelectorAll(".quick-chip").forEach((chip) => {
@@ -2703,20 +4263,99 @@
       el.selectAiProvider.addEventListener("change", syncSettingsModalVisibility);
     }
     el.btnVocabDrawer.addEventListener("click", () => {
+      vocabViewMode = "list";
       renderVocabModal();
       openModal("vocabModal");
     });
+    if (el.btnVocabModeList) {
+      el.btnVocabModeList.addEventListener("click", () => switchVocabModalMode("list"));
+    }
+    if (el.btnVocabModeSrs) {
+      el.btnVocabModeSrs.addEventListener("click", () => switchVocabModalMode("srs"));
+    }
+    if (el.btnSrsShowAnswer) {
+      el.btnSrsShowAnswer.addEventListener("click", () => {
+        el.srsAnswerReveal?.classList.remove("hidden");
+        el.btnSrsShowAnswer.classList.add("hidden");
+        el.srsGradeBtns?.classList.remove("hidden");
+      });
+    }
+    if (el.btnSrsSpeak) {
+      el.btnSrsSpeak.addEventListener("click", () => {
+        if (!srsCurrentCard) return;
+        speakSnippet(srsCurrentCard.source_sentence || srsCurrentCard.word, false);
+      });
+    }
+    if (el.btnSrsPracticeAll) {
+      el.btnSrsPracticeAll.addEventListener("click", () => startSrsReviewSession(true));
+    }
+    document.querySelectorAll("[data-srs-grade]").forEach((btn) => {
+      btn.addEventListener("click", () => gradeCurrentSrsCard(btn.getAttribute("data-srs-grade")));
+    });
 
-    // Import Modal Tabs
+    // Import Modal Tabs (PDF / Web URL / EPUB / Raw Text)
+    const switchImportModalTab = (target) => {
+      document.querySelectorAll("[data-import-tab]").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-import-tab") === target);
+      });
+      document.getElementById("importTabPdf")?.classList.toggle("hidden", target !== "pdf");
+      document.getElementById("importTabUrl")?.classList.toggle("hidden", target !== "url");
+      document.getElementById("importTabEpub")?.classList.toggle("hidden", target !== "epub");
+      document.getElementById("importTabText")?.classList.toggle("hidden", target !== "text");
+    };
     document.querySelectorAll("[data-import-tab]").forEach((tabBtn) => {
       tabBtn.addEventListener("click", () => {
-        document.querySelectorAll("[data-import-tab]").forEach((b) => b.classList.remove("active"));
-        tabBtn.classList.add("active");
-        const target = tabBtn.getAttribute("data-import-tab");
-        document.getElementById("importTabPdf").classList.toggle("hidden", target !== "pdf");
-        document.getElementById("importTabText").classList.toggle("hidden", target !== "text");
+        switchImportModalTab(tabBtn.getAttribute("data-import-tab"));
       });
     });
+
+    // Web URL & EPUB Importer Events
+    if (el.btnStartUrlImport) {
+      el.btnStartUrlImport.addEventListener("click", runWebUrlImport);
+    }
+    if (el.urlImportInput) {
+      el.urlImportInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runWebUrlImport();
+        }
+      });
+    }
+    if (el.epubDropZone && el.epubFileInput) {
+      el.epubDropZone.addEventListener("click", () => el.epubFileInput.click());
+      el.epubFileInput.addEventListener("change", (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = "";
+        if (f) handleEpubFileSelected(f);
+      });
+      el.epubDropZone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        el.epubDropZone.classList.add("dragover");
+      });
+      el.epubDropZone.addEventListener("dragleave", () => el.epubDropZone.classList.remove("dragover"));
+      el.epubDropZone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        el.epubDropZone.classList.remove("dragover");
+        globalDragDepth = 0;
+        el.globalPdfDropOverlay?.classList.add("hidden");
+        const f = e.dataTransfer?.files?.[0];
+        if (f) handleEpubFileSelected(f);
+      });
+    }
+    if (el.btnEpubSelectAll) {
+      el.btnEpubSelectAll.addEventListener("click", () => {
+        el.epubChapterList?.querySelectorAll(".epub-ch-chk").forEach((c) => (c.checked = true));
+      });
+    }
+    if (el.btnEpubSelectNone) {
+      el.btnEpubSelectNone.addEventListener("click", () => {
+        el.epubChapterList?.querySelectorAll(".epub-ch-chk").forEach((c) => (c.checked = false));
+      });
+    }
+    if (el.btnStartEpubImport) {
+      el.btnStartEpubImport.addEventListener("click", runEpubSelectedImport);
+    }
 
     // PDF Drag & Drop + Input
     el.pdfDropZone.addEventListener("click", () => el.pdfFileInput.click());
@@ -2765,17 +4404,20 @@
       globalDragDepth = 0;
       if (el.globalPdfDropOverlay) el.globalPdfDropOverlay.classList.add("hidden");
       const files = Array.from(e.dataTransfer?.files || []);
+      const epubFile = files.find((f) => /\.epub$/i.test(f.name || "") || f.type === "application/epub+zip");
+      if (epubFile) {
+        openModal("importModal");
+        switchImportModalTab("epub");
+        handleEpubFileSelected(epubFile);
+        return;
+      }
       const pdfFile = files.find((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
       if (!pdfFile) {
-        showToast("请拖入 .pdf 格式文档");
+        showToast("请拖入 .pdf 或 .epub 格式文档");
         return;
       }
       openModal("importModal");
-      document.querySelectorAll("[data-import-tab]").forEach((b) => {
-        b.classList.toggle("active", b.getAttribute("data-import-tab") === "pdf");
-      });
-      document.getElementById("importTabPdf")?.classList.remove("hidden");
-      document.getElementById("importTabText")?.classList.add("hidden");
+      switchImportModalTab("pdf");
       handlePdfFileSelected(pdfFile, "", { autoIfEnabled: true });
     });
 
@@ -3036,6 +4678,8 @@
 
     articles.forEach(normalizeArticleRecord);
     el.vocabCountBadge.textContent = String(vocabList.length || 0);
+    updateSrsDueBadge();
+    populateBrowserVoicePicker();
     // Pre-select the first magazine article in cover-to-cover page order
     const sortedByPage = articles.slice().sort((a, b) => a.pageNumber - b.pageNumber);
     selectArticle(sortedByPage[0].id, false);

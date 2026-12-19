@@ -7,8 +7,11 @@ plus native macOS tools (PDFKit via osascript JXA, say + afconvert, scutil).
 
 import argparse
 import base64
+import html
+import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import signal
@@ -21,6 +24,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -100,6 +106,171 @@ def is_within(base_dir: Path, candidate: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def extract_readable_html(raw_html: str) -> dict:
+    if not raw_html or not raw_html.strip():
+        return {"title": "", "text": ""}
+
+    title = ""
+    m_title = re.search(r"<title[^>]*>(.*?)</title>", raw_html, flags=re.IGNORECASE | re.DOTALL)
+    if m_title:
+        title = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m_title.group(1)))).strip()
+    if not title:
+        m_h1 = re.search(r"<h1[^>]*>(.*?)</h1>", raw_html, flags=re.IGNORECASE | re.DOTALL)
+        if m_h1:
+            title = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m_h1.group(1)))).strip()
+
+    cleaned = re.sub(r"<!--.*?-->", " ", raw_html, flags=re.DOTALL)
+    cleaned = re.sub(
+        r"<(script|style|noscript|svg|iframe|form|nav|footer|aside)[^>]*>.*?</\1>",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+
+    body_part = cleaned
+    for tag in ("article", "main"):
+        m_sec = re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        if m_sec and len(re.sub(r"<[^>]+>", "", m_sec.group(1)).strip()) >= 260:
+            body_part = m_sec.group(1)
+            break
+    else:
+        m_body = re.search(r"<body[^>]*>(.*?)</body>", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        if m_body:
+            body_part = m_body.group(1)
+
+    with_breaks = re.sub(r"<\s*br\s*/?\s*>", "\n", body_part, flags=re.IGNORECASE)
+    with_breaks = re.sub(
+        r"</\s*(p|div|section|article|li|blockquote|h[1-6]|tr)\s*>",
+        "\n\n",
+        with_breaks,
+        flags=re.IGNORECASE,
+    )
+    no_tags = re.sub(r"<[^>]+>", " ", with_breaks)
+    decoded = html.unescape(no_tags)
+
+    paras = []
+    for raw_line in decoded.splitlines():
+        line = re.sub(r"[\t ]+", " ", raw_line).strip()
+        if len(line) >= 2:
+            paras.append(line)
+    return {"title": title, "text": "\n\n".join(paras).strip()}
+
+
+def is_blocked_fetch_host(hostname: str) -> bool:
+    h = (hostname or "").strip().lower().strip("[]")
+    if not h or h in ("localhost", "0.0.0.0", "::1"):
+        return True
+    if re.match(r"^(127\.|10\.|192\.168\.|169\.254\.|0\.)", h):
+        return True
+    if re.match(r"^172\.(1[6-9]|2[0-9]|3[0-1])\.", h):
+        return True
+    if h.startswith(("fe80:", "fc00:", "fd00:")):
+        return True
+    return False
+
+
+def parse_epub_archive_bytes(epub_bytes: bytes) -> dict:
+    with zipfile.ZipFile(io.BytesIO(epub_bytes), "r") as zf:
+        entry_map = {
+            name.replace("\\", "/").lstrip("/").lower(): name
+            for name in zf.namelist()
+        }
+        opf_path = ""
+        if "meta-inf/container.xml" in entry_map:
+            c_xml = zf.read(entry_map["meta-inf/container.xml"]).decode("utf-8", errors="replace")
+            m_opf = re.search(r'full-path\s*=\s*"([^"]+\.opf)"', c_xml)
+            if m_opf:
+                opf_path = m_opf.group(1).replace("\\", "/").lstrip("/")
+        if not opf_path:
+            for name in zf.namelist():
+                if name.lower().endswith(".opf"):
+                    opf_path = name.replace("\\", "/").lstrip("/")
+                    break
+        if not opf_path or opf_path.lower() not in entry_map:
+            raise ValueError("Invalid EPUB archive: package .opf manifest not found")
+
+        opf_real = entry_map[opf_path.lower()]
+        opf_text = zf.read(opf_real).decode("utf-8", errors="replace")
+        opf_dir = posixpath.dirname(opf_path)
+
+        root = ET.fromstring(opf_text)
+        book_title = ""
+        book_creator = ""
+        book_lang = ""
+        manifest_href = {}
+        spine_ids = []
+
+        for elem in root.iter():
+            local = elem.tag.split("}")[-1].lower()
+            if local == "title" and not book_title and (elem.text or "").strip():
+                book_title = elem.text.strip()
+            elif local == "creator" and not book_creator and (elem.text or "").strip():
+                book_creator = elem.text.strip()
+            elif local == "language" and not book_lang and (elem.text or "").strip():
+                book_lang = elem.text.strip()
+            elif local == "item":
+                item_id = elem.attrib.get("id", "")
+                href = elem.attrib.get("href", "")
+                mtype = elem.attrib.get("media-type", "")
+                if not item_id or not href:
+                    continue
+                clean_href = urllib.parse.unquote(href.split("#")[0])
+                if ("html" in mtype or "xml" in mtype) or re.search(r"\.(xhtml|html|htm)$", clean_href, re.I):
+                    joined = posixpath.normpath(posixpath.join(opf_dir, clean_href)).lstrip("/")
+                    manifest_href[item_id] = joined
+            elif local == "itemref":
+                idref = elem.attrib.get("idref", "")
+                if idref:
+                    spine_ids.append(idref)
+
+        ordered_paths = []
+        for idref in spine_ids:
+            p = manifest_href.get(idref)
+            if p and p not in ordered_paths:
+                ordered_paths.append(p)
+        if not ordered_paths:
+            for p in manifest_href.values():
+                if p not in ordered_paths:
+                    ordered_paths.append(p)
+
+        chapters = []
+        chap_idx = 1
+        for rel_p in ordered_paths:
+            real_name = entry_map.get(rel_p.lower())
+            if not real_name:
+                continue
+            chap_html = zf.read(real_name).decode("utf-8", errors="replace")
+            extracted = extract_readable_html(chap_html)
+            txt = extracted["text"]
+            if len(txt) < 40:
+                continue
+            c_title = extracted["title"]
+            if not c_title or c_title == book_title:
+                first_line = txt.splitlines()[0].strip()
+                c_title = first_line if (0 < len(first_line) <= 80) else f"Chapter {chap_idx}"
+            preview = txt[:140] + "..." if len(txt) > 140 else txt
+            chapters.append(
+                {
+                    "index": chap_idx,
+                    "title": c_title,
+                    "charCount": len(txt),
+                    "preview": preview,
+                    "text": txt,
+                }
+            )
+            chap_idx += 1
+            if len(chapters) >= 80:
+                break
+
+        return {
+            "ok": True,
+            "bookTitle": book_title or "Imported EPUB",
+            "creator": book_creator,
+            "lang": book_lang,
+            "chapters": chapters,
+        }
 
 
 def open_preferred_browser(url: str):
@@ -710,6 +881,109 @@ Output JSON Schema:
 """
         return prompt_text, conv_title, temp_dir, question_text, None
 
+    if task_type == "eval_pronunciation":
+        target_sentence = str(job_req.get("targetSentence") or "").strip()
+        art_lang = str(job_req.get("lang") or "en-GB").strip() or "en-GB"
+        b64_audio = str(job_req.get("audioWavBase64") or "").strip()
+        if not target_sentence or not b64_audio:
+            return None, None, None, None, ("Missing targetSentence or audioWavBase64", 400)
+        temp_dir = TMP_JOBS_DIR / job_uid
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        wav_path = temp_dir / "shadowing.wav"
+        wav_path.write_bytes(base64.b64decode(b64_audio))
+        conv_title = "AI Reader Shadowing Eval"
+        prompt_text = f"""{guardrail} Call ONLY {read_tool_name} on this exact audio file path: {wav_path}
+
+You are a native-level multilingual pronunciation and prosody coach (target language: {art_lang}).
+Listen carefully to the learner's recorded shadowing audio at {wav_path} and compare it against the target sentence below:
+
+Target sentence ({art_lang}):
+"{target_sentence}"
+
+Evaluate:
+1. "overall_score": integer 1 to 5 stars
+2. "accuracy_pct": integer 0 to 100
+3. "transcript_heard": what the learner actually said in the recording
+4. "prosody_feedback_zh": concise Chinese coaching on rhythm, word stress, linking/liaison, pitch accent, or intonation
+5. "word_tips": array of up to 4 specific words/phrases needing improvement (empty array if pronunciation was spot-on)
+6. "encouragement_zh": warm 1-sentence Chinese encouragement
+
+Output JSON Schema:
+{{
+  "overall_score": 4,
+  "accuracy_pct": 88,
+  "transcript_heard": "string",
+  "prosody_feedback_zh": "string",
+  "word_tips": [ {{ "word": "string", "issue_zh": "string", "tip_zh": "string" }} ],
+  "encouragement_zh": "string"
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
+    if task_type == "generate_quiz":
+        article = job_req.get("article") or {}
+        art_title = str(article.get("title") or "")
+        art_lang = str(article.get("lang") or "en-GB")
+        full_lines = []
+        for p in article.get("paragraphs") or []:
+            full_lines.append(" ".join(str(st.get("en") or "") for st in (p.get("sentences") or [])))
+        conv_title = f"AI Reader Quiz · {art_title}"
+        prompt_text = f"""{guardrail} Do NOT call any tools at all.
+
+You are an active-recall reading comprehension designer. Create 3 insightful multiple-choice questions (4 options each, 0-based "answer_index") for the article below (language: {art_lang}):
+- Question 1: Core thesis / main argument
+- Question 2: Implicit logic, author's tone, or cause-and-effect detail
+- Question 3: Contextual meaning of a key phrase or syntactic nuance from the text
+
+Write questions, options, and explanations clearly in Chinese (quoting target-language phrases where helpful).
+
+Article Title: {art_title}
+Article Text:
+{chr(10).join(full_lines).strip()}
+
+Output JSON Schema:
+{{
+  "questions": [
+    {{
+      "question_zh": "string",
+      "options": [ "string", "string", "string", "string" ],
+      "answer_index": 0,
+      "explanation_zh": "string"
+    }}
+  ]
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
+    if task_type == "grade_writing":
+        art_title = str(job_req.get("articleTitle") or "")
+        art_lang = str(job_req.get("lang") or "en-GB")
+        target_words = [str(w) for w in (job_req.get("targetWords") or [])]
+        user_sentences = str(job_req.get("userSentences") or "")
+        conv_title = "AI Reader Grade Writing"
+        prompt_text = f"""{guardrail} Do NOT call any tools at all.
+
+You are a native-level writing tutor for language {art_lang}. The learner just studied the article "{art_title}" and wrote the following practice sentence(s) attempting to use target expressions [{", ".join(target_words)}]:
+
+Learner's writing:
+"{user_sentences}"
+
+Evaluate grammar, collocation accuracy, register, and target-word usage:
+1. "score": integer 1 to 5 stars
+2. "corrected_text": grammatically corrected version in {art_lang} (preserving the learner's intended meaning)
+3. "native_polish": an elevated, idiomatic editorial-grade rewrite in {art_lang}
+4. "feedback_markdown": concise Chinese Markdown explanation of strengths, corrections, and why the polished version sounds more idiomatic
+
+Output JSON Schema:
+{{
+  "score": 4,
+  "corrected_text": "string",
+  "native_polish": "string",
+  "feedback_markdown": "string"
+}}
+"""
+        return prompt_text, conv_title, temp_dir, question_text, None
+
     return None, None, None, None, ("Unsupported taskType", 400)
 
 
@@ -1099,7 +1373,30 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                                 ANTIGRAVITY_JOBS.pop(job_id, None)
                             self._send_json({"done": True, "ok": False, "error": "Antigravity CLI timed out"})
                             return
-                        self._send_json({"done": False, "state": "RUN_STATE_RUNNING"})
+                        partial_parts = []
+                        stdout_live = Path(job["stdoutFile"])
+                        if stdout_live.is_file():
+                            try:
+                                for ll in stdout_live.read_text(encoding="utf-8", errors="replace").splitlines():
+                                    if not ll.strip():
+                                        continue
+                                    try:
+                                        ev_live = json.loads(ll)
+                                        if ev_live.get("event") == "step_update":
+                                            su = ev_live.get("step_update") or {}
+                                            if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                                                partial_parts.append(str(su["text_delta"]))
+                                    except Exception:
+                                        continue
+                            except Exception:
+                                pass
+                        self._send_json(
+                            {
+                                "done": False,
+                                "state": "RUN_STATE_RUNNING",
+                                "partialText": "".join(partial_parts),
+                            }
+                        )
                         return
 
                     result_status = ""
@@ -1153,7 +1450,7 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                         or (elapsed > 25)
                     )
                     if not is_done:
-                        self._send_json({"done": False, "state": run_state})
+                        self._send_json({"done": False, "state": run_state, "partialText": reply})
                         return
                     try:
                         invoke_antigravity_service(
@@ -1181,6 +1478,67 @@ class ReaderRequestHandler(BaseHTTPRequestHandler):
                     self._send_json({"done": True, "ok": True, "result": wrapped})
                 else:
                     self._send_json({"done": True, "ok": False, "error": "Antigravity returned no valid parsed result"})
+                return
+
+            if path == "/api/fetch-url" and method == "POST":
+                req_obj = json.loads(self._read_body().decode("utf-8", errors="replace") or "{}")
+                target_url = str(req_obj.get("url") or "").strip()
+                parsed_u = urllib.parse.urlsplit(target_url)
+                if parsed_u.scheme not in ("http", "https") or not parsed_u.hostname:
+                    self._send_json({"ok": False, "error": "Invalid http/https URL"}, 400)
+                    return
+                if is_blocked_fetch_host(parsed_u.hostname):
+                    self._send_json({"ok": False, "error": "Local or private network URLs are not allowed"}, 400)
+                    return
+                req = urllib.request.Request(
+                    target_url,
+                    method="GET",
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+                        "Accept-Encoding": "gzip, deflate",
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=25) as resp:
+                        raw_bytes = resp.read()
+                        enc_hdr = (resp.headers.get("Content-Encoding") or "").lower()
+                        if "gzip" in enc_hdr:
+                            raw_bytes = zlib.decompress(raw_bytes, 16 + zlib.MAX_WBITS)
+                        elif "deflate" in enc_hdr:
+                            raw_bytes = zlib.decompress(raw_bytes)
+                        charset = resp.headers.get_content_charset() or "utf-8"
+                        raw_html = raw_bytes.decode(charset, errors="replace")
+                    extracted = extract_readable_html(raw_html)
+                    if len(extracted["text"]) < 60:
+                        self._send_json(
+                            {"ok": False, "error": "Could not extract sufficient article text from this web page"},
+                            422,
+                        )
+                        return
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "url": target_url,
+                            "domain": parsed_u.hostname,
+                            "title": extracted["title"],
+                            "text": extracted["text"],
+                        }
+                    )
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": f"Failed to fetch URL: {exc}"}, 502)
+                return
+
+            if path == "/api/parse-epub" and method == "POST":
+                epub_bytes = self._read_body()
+                if len(epub_bytes) < 64:
+                    self._send_json({"ok": False, "error": "Empty or invalid EPUB payload"}, 400)
+                    return
+                try:
+                    parsed_epub = parse_epub_archive_bytes(epub_bytes)
+                    self._send_json(parsed_epub)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": f"Failed to parse EPUB: {exc}"}, 400)
                 return
 
             if path == "/api/gemini-proxy" and method == "POST":

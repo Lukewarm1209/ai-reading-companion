@@ -98,7 +98,66 @@ window.GeminiService = (function () {
     return getSettings().aiProvider === "antigravity" && antigravityAvailable;
   }
 
-  async function runAntigravityJob(payload) {
+  // Extract live in-progress "answer_markdown" string value from streaming JSON tokens
+  function extractPartialAnswerMarkdown(rawPartial) {
+    if (!rawPartial || typeof rawPartial !== "string") return "";
+    let trimmed = rawPartial.trimStart();
+    if (trimmed.startsWith("```")) {
+      const nl = trimmed.indexOf("\n");
+      if (nl === -1) return "";
+      trimmed = trimmed.slice(nl + 1).trimStart();
+    }
+    if (!trimmed) return "";
+    if (!trimmed.startsWith("{")) {
+      return trimmed.replace(/```\s*$/, "");
+    }
+
+    const keyMatch = /"answer_markdown"\s*:\s*"/.exec(trimmed);
+    if (!keyMatch) return "";
+
+    let idx = keyMatch.index + keyMatch[0].length;
+    let out = "";
+    while (idx < trimmed.length) {
+      const ch = trimmed[idx];
+      if (ch === '"') {
+        break;
+      }
+      if (ch === "\\") {
+        if (idx + 1 >= trimmed.length) break;
+        const next = trimmed[idx + 1];
+        if (next === "n") {
+          out += "\n";
+          idx += 2;
+        } else if (next === "r") {
+          idx += 2;
+        } else if (next === "t") {
+          out += "\t";
+          idx += 2;
+        } else if (next === '"' || next === "\\" || next === "/") {
+          out += next;
+          idx += 2;
+        } else if (next === "u") {
+          if (idx + 6 > trimmed.length) break;
+          const hex = trimmed.slice(idx + 2, idx + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+            out += String.fromCharCode(parseInt(hex, 16));
+            idx += 6;
+          } else {
+            idx += 2;
+          }
+        } else {
+          out += next;
+          idx += 2;
+        }
+      } else {
+        out += ch;
+        idx += 1;
+      }
+    }
+    return out;
+  }
+
+  async function runAntigravityJob(payload, options = {}) {
     const startRes = await fetch("/api/antigravity/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -110,13 +169,30 @@ window.GeminiService = (function () {
     }
 
     const jobId = startData.jobId;
+    const pollMs =
+      typeof options.pollIntervalMs === "number"
+        ? options.pollIntervalMs
+        : options.onStreamDelta
+        ? 320
+        : 750;
+    let lastPartial = "";
     const deadline = Date.now() + 240000;
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 750));
+      await new Promise((r) => setTimeout(r, pollMs));
       const pollRes = await fetch(`/api/antigravity/poll/${encodeURIComponent(jobId)}`);
       const pollData = await pollRes.json().catch(() => ({}));
       if (!pollRes.ok) {
         throw new Error(pollData.error || `轮询 Antigravity 状态失败 (HTTP ${pollRes.status})`);
+      }
+      if (!pollData.done && options.onStreamDelta && typeof pollData.partialText === "string") {
+        if (pollData.partialText && pollData.partialText !== lastPartial) {
+          lastPartial = pollData.partialText;
+          try {
+            options.onStreamDelta(pollData.partialText);
+          } catch {
+            // Ignore UI stream callback errors so polling continues cleanly
+          }
+        }
       }
       if (pollData.done) {
         if (!pollData.ok) {
@@ -736,21 +812,32 @@ ${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawT
     audioWavBase64,
     mode = "auto", // "auto" | "grammar" | "meaning" | "vocab"
     recentHistory = [],
+    onStreamDelta = null,
   }) {
     if (isUsingAntigravity()) {
       const s = getSettings();
-      return runAntigravityJob({
-        taskType: audioWavBase64 ? "ask_voice" : "ask",
-        model: s.antigravityModel || "flash",
-        article,
-        anchorSentence,
-        anchorParagraphText,
-        selectedText,
-        questionText,
-        audioWavBase64,
-        mode,
-        recentHistory,
-      });
+      return runAntigravityJob(
+        {
+          taskType: audioWavBase64 ? "ask_voice" : "ask",
+          model: s.antigravityModel || "flash",
+          article,
+          anchorSentence,
+          anchorParagraphText,
+          selectedText,
+          questionText,
+          audioWavBase64,
+          mode,
+          recentHistory,
+        },
+        {
+          onStreamDelta: onStreamDelta
+            ? (rawPartial) => {
+                const md = extractPartialAnswerMarkdown(rawPartial);
+                if (md) onStreamDelta(md);
+              }
+            : null,
+        }
+      );
     }
     const s = ensureApiKey();
 
@@ -867,6 +954,186 @@ ${langGuide}
     return JSON.parse(extractTextFromResponse(data));
   }
 
+  // Evaluate learner's recorded shadowing pronunciation against a target sentence
+  async function evaluatePronunciation({ targetSentence, lang = "en-GB", audioWavBase64 }) {
+    if (isUsingAntigravity()) {
+      const s = getSettings();
+      return runAntigravityJob({
+        taskType: "eval_pronunciation",
+        model: s.antigravityModel || "flash",
+        targetSentence,
+        lang,
+        audioWavBase64,
+      });
+    }
+    const s = ensureApiKey();
+    const prompt = `You are a native-level multilingual pronunciation and prosody coach (target language: ${lang}).
+Listen carefully to the learner's recorded shadowing audio and compare it against the target sentence below:
+
+Target sentence (${lang}):
+"${targetSentence}"
+
+Evaluate:
+1. "overall_score": integer 1 to 5 stars
+2. "accuracy_pct": integer 0 to 100
+3. "transcript_heard": what the learner actually said in the recording
+4. "prosody_feedback_zh": concise Chinese coaching on rhythm, word stress, linking/liaison, pitch accent, or intonation
+5. "word_tips": array of up to 4 specific words/phrases needing improvement (empty array if pronunciation was spot-on)
+6. "encouragement_zh": warm 1-sentence Chinese encouragement`;
+
+    const schema = {
+      type: "OBJECT",
+      properties: {
+        overall_score: { type: "INTEGER" },
+        accuracy_pct: { type: "INTEGER" },
+        transcript_heard: { type: "STRING" },
+        prosody_feedback_zh: { type: "STRING" },
+        word_tips: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              word: { type: "STRING" },
+              issue_zh: { type: "STRING" },
+              tip_zh: { type: "STRING" },
+            },
+            required: ["word", "issue_zh", "tip_zh"],
+          },
+        },
+        encouragement_zh: { type: "STRING" },
+      },
+      required: ["overall_score", "accuracy_pct", "transcript_heard", "prosody_feedback_zh", "word_tips", "encouragement_zh"],
+    };
+
+    const data = await callGenerateContent(s.qaModel, {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { inlineData: { mimeType: "audio/wav", data: audioWavBase64 } },
+            { text: prompt },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: schema,
+        temperature: 0.2,
+        maxOutputTokens: 2048,
+      },
+    });
+
+    return JSON.parse(extractTextFromResponse(data));
+  }
+
+  // Generate 3 active-recall multiple-choice comprehension questions for an article
+  async function generateArticleQuiz(article) {
+    if (isUsingAntigravity()) {
+      const s = getSettings();
+      return runAntigravityJob({
+        taskType: "generate_quiz",
+        model: s.antigravityModel || "flash",
+        article,
+      });
+    }
+    const s = ensureApiKey();
+    const artLang = article.lang || "en-GB";
+    const fullText = (article.paragraphs || [])
+      .map((p) => (p.sentences || []).map((st) => st.en).join(" "))
+      .join("\n\n");
+    const prompt = `You are an active-recall reading comprehension designer. Create 3 insightful multiple-choice questions (4 options each, 0-based "answer_index") for the article below (language: ${artLang}):
+- Question 1: Core thesis / main argument
+- Question 2: Implicit logic, author's tone, or cause-and-effect detail
+- Question 3: Contextual meaning of a key phrase or syntactic nuance from the text
+
+Write questions, options, and explanations clearly in Chinese (quoting target-language phrases where helpful).
+
+Article Title: ${article.title || ""}
+Article Text:
+${fullText}`;
+
+    const quizSchema = {
+      type: "OBJECT",
+      properties: {
+        questions: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              question_zh: { type: "STRING" },
+              options: { type: "ARRAY", items: { type: "STRING" } },
+              answer_index: { type: "INTEGER" },
+              explanation_zh: { type: "STRING" },
+            },
+            required: ["question_zh", "options", "answer_index", "explanation_zh"],
+          },
+        },
+      },
+      required: ["questions"],
+    };
+
+    const data = await callGenerateContent(s.qaModel, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: quizSchema,
+        temperature: 0.25,
+        maxOutputTokens: 4096,
+      },
+    });
+
+    return JSON.parse(extractTextFromResponse(data));
+  }
+
+  // Grade learner's active sentence-making practice using target vocabulary
+  async function gradeSentenceWriting({ articleTitle = "", lang = "en-GB", targetWords = [], userSentences = "" }) {
+    if (isUsingAntigravity()) {
+      const s = getSettings();
+      return runAntigravityJob({
+        taskType: "grade_writing",
+        model: s.antigravityModel || "flash",
+        articleTitle,
+        lang,
+        targetWords,
+        userSentences,
+      });
+    }
+    const s = ensureApiKey();
+    const prompt = `You are a native-level writing tutor for language ${lang}. The learner just studied the article "${articleTitle}" and wrote the following practice sentence(s) attempting to use target expressions [${targetWords.join(", ")}]:
+
+Learner's writing:
+"${userSentences}"
+
+Evaluate grammar, collocation accuracy, register, and target-word usage:
+1. "score": integer 1 to 5 stars
+2. "corrected_text": grammatically corrected version in ${lang} (preserving the learner's intended meaning)
+3. "native_polish": an elevated, idiomatic editorial-grade rewrite in ${lang}
+4. "feedback_markdown": concise Chinese Markdown explanation of strengths, corrections, and why the polished version sounds more idiomatic`;
+
+    const gradeSchema = {
+      type: "OBJECT",
+      properties: {
+        score: { type: "INTEGER" },
+        corrected_text: { type: "STRING" },
+        native_polish: { type: "STRING" },
+        feedback_markdown: { type: "STRING" },
+      },
+      required: ["score", "corrected_text", "native_polish", "feedback_markdown"],
+    };
+
+    const data = await callGenerateContent(s.qaModel, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: gradeSchema,
+        temperature: 0.25,
+        maxOutputTokens: 4096,
+      },
+    });
+
+    return JSON.parse(extractTextFromResponse(data));
+  }
+
   return {
     getSettings,
     saveSettings,
@@ -882,5 +1149,8 @@ ${langGuide}
     rateArticleDifficulty,
     synthesizeSpeech,
     askTutor,
+    evaluatePronunciation,
+    generateArticleQuiz,
+    gradeSentenceWriting,
   };
 })();
