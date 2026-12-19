@@ -9,7 +9,7 @@ window.GeminiService = (function () {
 
   const DEFAULT_SETTINGS = {
     aiProvider: "antigravity", // "antigravity" | "gemini_api"
-    antigravityModel: "gemini-helium-high",
+    antigravityModel: "gemini-helium-medium",
     apiKey: "",
     baseUrl: "https://generativelanguage.googleapis.com",
     parseModel: "gemini-2.5-flash",

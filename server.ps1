@@ -395,8 +395,8 @@ function Get-AntigravityBackendStatus([switch]$ForceRefresh, [switch]$NonBlockin
 function Resolve-AgyCliModel([string]$ModelName) {
     $m = if ($ModelName) { $ModelName.Trim() } else { "" }
     switch ($m.ToLowerInvariant()) {
-        "" { return "gemini-helium-high" }
-        "flash" { return "gemini-helium-high" }
+        "" { return "gemini-helium-medium" }
+        "flash" { return "gemini-helium-medium" }
         "flash_lite" { return "gemini-helium-low" }
         "pro" { return "gemini-4-neon-high" }
         default { return $m }
@@ -622,8 +622,8 @@ function Prune-IdleAgyWorkers {
         }
         if (-not $w.busy) {
             $idleSec = ($now - $w.lastUsedUtc).TotalSeconds
-            # Keep 1 fresh standby worker warm while clients are active; recycle extras after 90s or all after 360s
-            $shouldDrop = ($idleSec -gt 360) -or ($idleCount -ge 1 -and $idleSec -gt 90)
+            # Keep up to 2 standby workers warm (1 fast -low + 1 Tutor model) while active; recycle extras after 90s
+            $shouldDrop = ($idleSec -gt 360) -or ($idleCount -ge 2 -and $idleSec -gt 90)
             if ($shouldDrop) {
                 Dispose-AgyWorker $w
             } else {
@@ -1625,7 +1625,7 @@ You are a multilingual editorial parser and reading tutor. The article below may
 2. Structure the article verbatim into paragraphs and individual sentences. Put each original verbatim sentence in "en" (regardless of language). Do NOT alter, translate, summarize, or omit any source sentence in "en".
 3. Put an accurate Chinese translation into "zh". If the source language is already Chinese, put a concise plain-Chinese paraphrase or analytical note into "zh".
 4. Provide a concise 2-3 sentence Chinese overview in "summary_zh", pick a fitting "category" (e.g. News & Magazines, Books & Essays, Academic & Papers, Tech & Engineering, Business, Finance & economics, Science & technology, Culture, or a matching publication section), 2-5 concise "tags", and 5-8 high-value "vocabulary" items (with "phonetic" containing IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining stylistic/grammar nuance in context).
-5. Rate the article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner/simple everyday sentences, 2=Elementary/clear general prose, 3=Intermediate/standard journalism or essays, 4=Advanced/dense analytical prose with idioms or complex clauses, 5=Expert/highly technical, financial, or literary prose with heavy allusions or intricate syntax) and write a concise Chinese reason (<=22 chars) in "difficulty_reason".
+5. Rate the article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner/simple everyday sentences, 2=Elementary/clear general prose, 3=Intermediate/standard journalism or essays, 4=Advanced/dense analytical prose with idioms or complex clauses, 5=Expert/highly technical, financial, or literary prose with heavy allusions or intricate syntax) and write "difficulty_reason" STRICTLY in Simplified Chinese ONLY (<=22 chars, never English).
 ${titleHint}
 Article text:
 $rawText
@@ -1703,7 +1703,7 @@ Extract ALL editorial articles/sections in exact reading order:
 3. EXCLUDE advertisements, running page headers/footers, page numbers, subscription promos, and isolated chart axis labels. If the pages contain ONLY cover art, table of contents, or advertisements with no real editorial body prose, return {"articles":[]}.
 4. Preserve every sentence of each article VERBATIM in its ORIGINAL language inside "en" (regardless of language).
 5. Provide fluent, accurate Chinese sentence translations in "zh" (or a concise plain-Chinese note if already Chinese), a 2-3 sentence Chinese summary in "summary_zh", a fitting "category", 2-5 concise "tags", and 4-7 high-value "vocabulary" items ("phonetic", "meaning_zh", "economist_usage").
-6. Rate each article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner..5=Expert) with a concise Chinese reason (<=22 chars) in "difficulty_reason".
+6. Rate each article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner..5=Expert) with "difficulty_reason" written STRICTLY in Simplified Chinese ONLY (<=22 chars, never English).
 
 Extracted PDF pages ($pageRangeLabel):
 $pagesText
@@ -1790,7 +1790,7 @@ Inspect these rendered PDF page images ($pageRangeLabel) and extract ALL editori
 3. EXCLUDE advertisements, running headers/footers, page numbers, subscription promos, and isolated chart axis numbers.
 4. Preserve every sentence of the article body VERBATIM in its ORIGINAL language inside the field "en" (regardless of language). Do NOT translate, summarize, or skip body paragraphs in "en".
 5. Provide fluent, accurate Chinese sentence translations in "zh" (if the source language is already Chinese, provide a concise plain-Chinese note/paraphrase). Provide a concise 2-3 sentence Chinese summary in "summary_zh", a fitting "category", 2-5 concise "tags", and 4-8 high-value "vocabulary" items ("phonetic" holds IPA, kana/furigana, romanization, or pinyin as appropriate; "meaning_zh"; and "economist_usage" explaining style/grammar nuance).
-6. Rate each article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner, 2=Elementary, 3=Intermediate, 4=Advanced, 5=Expert) based on syntax complexity, vocabulary density, idioms/allusions, and domain knowledge, plus a concise Chinese reason (<=22 chars) in "difficulty_reason".
+6. Rate each article's reading difficulty as an integer 1 to 5 in "difficulty" (1=Beginner, 2=Elementary, 3=Intermediate, 4=Advanced, 5=Expert) based on syntax complexity, vocabulary density, idioms/allusions, and domain knowledge, plus "difficulty_reason" written STRICTLY in Simplified Chinese ONLY (<=22 chars, never English).
 
 Output JSON Schema:
 {

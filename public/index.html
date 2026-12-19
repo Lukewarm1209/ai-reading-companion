@@ -516,7 +516,7 @@
         </label>
         <label class="auto-parse-toggle" style="margin-top:-6px;">
           <input type="checkbox" id="chkFastTextParse" checked />
-          <span>🚀 <strong>智能极速解析</strong>（数字版 PDF 直提排版文字层 + 3 路并发提速 5~10×；扫描版/图片页自动切换视觉 OCR）</span>
+          <span>🚀 <strong>智能极速解析</strong>（数字版直提文字层 + 3 路并发 + Low 极速档；取消勾选则用当前所选模型精翻）</span>
         </label>
         <div id="localPdfsBox" class="local-pdfs-box hidden"></div>
         <div id="pdfDropZone" class="drop-zone">
@@ -662,15 +662,15 @@
           <label class="form-field">
             <span>Antigravity 解析与问答模型（同时用于 PDF 解析、逐句语法拆解与语音提问）</span>
             <select id="selectAgModel">
-              <option value="gemini-helium-high">Gemini Helium (High)（推荐：高效精读与语法拆解）</option>
-              <option value="gemini-helium-medium">Gemini Helium (Medium)（均衡提速）</option>
+              <option value="gemini-helium-medium">Gemini Helium (Medium)（推荐默认：外教秒回 + 高准确精读）</option>
+              <option value="gemini-helium-high">Gemini Helium (High)（深度语法拆解与高难长文）</option>
               <option value="gemini-helium-low">Gemini Helium (Low)（极速轻量）</option>
-              <option value="gemini-helium-xhigh">Gemini Helium (XHigh)（深度推演）</option>
+              <option value="gemini-helium-xhigh">Gemini Helium (XHigh)（极限推演）</option>
               <option value="gemini-4-hydrogen-high">Gemini Hydrogen (High)（高速通用）</option>
-              <option value="flash">Flash（自动档位）</option>
+              <option value="flash">Flash（自动均衡档）</option>
               <option value="gemini-4-neon-high">Gemini Neon (High)（前沿深度推理）</option>
               <option value="gemini-4-carbon-high">Gemini Carbon (High)（旗舰最高精度）</option>
-              <option value="pro">Pro（自动档位）</option>
+              <option value="pro">Pro（自动深度档）</option>
             </select>
           </label>
           <div class="ag-settings-hint">✅ 当前使用 Antigravity Ultra 套餐额度，无需填写 Gemini API Key。</div>

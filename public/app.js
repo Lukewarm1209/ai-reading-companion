@@ -919,6 +919,9 @@
     if (el.btnNavReader) el.btnNavReader.classList.toggle("active", activeView === "reader");
     if (activeView === "shelf") {
       renderArticleShelf();
+    } else {
+      // Pre-warm a standby Tutor worker matching the user's selected model so first Q&A streams with zero cold start
+      window.GeminiService.warmAntigravityWorkers({ taskType: "ask", count: 1, fastParse: false });
     }
   }
 
@@ -3825,7 +3828,7 @@
   function populateSettingsForm() {
     const s = window.GeminiService.getSettings();
     if (el.selectAiProvider) el.selectAiProvider.value = s.aiProvider || "antigravity";
-    if (el.selectAgModel) el.selectAgModel.value = s.antigravityModel || "gemini-helium-high";
+    if (el.selectAgModel) el.selectAgModel.value = s.antigravityModel || "gemini-helium-medium";
     el.inputApiKey.value = s.apiKey || "";
     el.inputBaseUrl.value = s.baseUrl || "https://generativelanguage.googleapis.com";
     el.selectParseModel.value = s.parseModel || "gemini-2.5-flash";
@@ -3841,7 +3844,7 @@
   function readSettingsFormAndSave() {
     window.GeminiService.saveSettings({
       aiProvider: el.selectAiProvider ? el.selectAiProvider.value : "antigravity",
-      antigravityModel: el.selectAgModel ? el.selectAgModel.value : "gemini-helium-high",
+      antigravityModel: el.selectAgModel ? el.selectAgModel.value : "gemini-helium-medium",
       apiKey: el.inputApiKey.value,
       baseUrl: el.inputBaseUrl.value,
       parseModel: el.selectParseModel.value,
@@ -3852,6 +3855,9 @@
       autoSpeakReply: el.chkAutoSpeakReply.checked,
     });
     updateApiStatusIndicator();
+    if (activeView === "reader") {
+      window.GeminiService.warmAntigravityWorkers({ taskType: "ask", count: 1, fastParse: false });
+    }
   }
 
   async function reloadArticlesFromServer() {
