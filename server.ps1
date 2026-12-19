@@ -466,8 +466,32 @@ Write-Host "  Data Dir: $DataDir" -ForegroundColor Gray
 Write-Host "  Press Ctrl+C to stop the server." -ForegroundColor Gray
 Write-Host "======================================================" -ForegroundColor Cyan
 
+function Open-PreferredBrowser([string]$TargetUrl) {
+    # Prefer Microsoft Edge for the richest selection of free multilingual neural TTS voices
+    $edgePaths = @(
+        "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        (Join-Path $env:LOCALAPPDATA "Microsoft\Edge\Application\msedge.exe")
+    )
+    foreach ($ep in $edgePaths) {
+        if (-not [string]::IsNullOrWhiteSpace($ep) -and (Test-Path $ep -PathType Leaf)) {
+            Start-Process -FilePath $ep -ArgumentList $TargetUrl | Out-Null
+            return
+        }
+    }
+    try {
+        $reg = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe" -ErrorAction SilentlyContinue
+        $regPath = [string]$reg.'(default)'
+        if (-not [string]::IsNullOrWhiteSpace($regPath) -and (Test-Path $regPath -PathType Leaf)) {
+            Start-Process -FilePath $regPath -ArgumentList $TargetUrl | Out-Null
+            return
+        }
+    } catch {}
+    Start-Process $TargetUrl | Out-Null
+}
+
 if ($OpenBrowser) {
-    Start-Process $Prefix
+    Open-PreferredBrowser $Prefix
 }
 
 $pendingAsync = $null
@@ -493,7 +517,7 @@ try {
 
         try {
             if ($Path -eq "/api/open-browser" -and $Method -eq "POST") {
-                Start-Process $Prefix
+                Open-PreferredBrowser $Prefix
                 Send-Json $Res '{"ok":true}'
                 continue
             }

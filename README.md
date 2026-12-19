@@ -59,7 +59,7 @@ A zero-dependency, locally hosted **multilingual AI reading companion, categoriz
 2. **Double-click `AI Reader`** to launch silently:
    - Runs PowerShell completely hidden via `wscript.exe` (`scripts/launch-hidden.vbs`) with zero console window flash.
    - Automatically detects the active Windows system proxy (if enabled) and ensures the official **Antigravity CLI (`agy`)** is installed and signed in.
-   - Starts the local Reader server in the background on `http://localhost:8765/` (`-AutoShutdown` enabled) and opens it in your default browser (Chrome, Edge, etc.).
+   - Starts the local Reader server in the background on `http://localhost:8765/` (`-AutoShutdown` enabled) and opens it in **Microsoft Edge** (falling back to your default browser if Edge is unavailable) for the best selection of free multilingual neural TTS voices.
    - **Automatic cleanup on close**: When you close all Reader browser tabs, the page sends a leave beacon and the hidden PowerShell server automatically exits after a 6-second grace period (surviving page refreshes `F5`, while leaving zero lingering PowerShell processes once closed).
 3. **Optional CLI lifecycle commands**:
    ```powershell

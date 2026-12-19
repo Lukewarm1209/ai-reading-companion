@@ -196,9 +196,40 @@ function Get-ReaderStatus {
     }
 }
 
+function Find-EdgeExe {
+    $edgePaths = @(
+        "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        (Join-Path $env:LOCALAPPDATA "Microsoft\Edge\Application\msedge.exe")
+    )
+    foreach ($ep in $edgePaths) {
+        if (-not [string]::IsNullOrWhiteSpace($ep) -and (Test-Path $ep -PathType Leaf)) {
+            return $ep
+        }
+    }
+    try {
+        $reg = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe" -ErrorAction SilentlyContinue
+        $regPath = [string]$reg.'(default)'
+        if (-not [string]::IsNullOrWhiteSpace($regPath) -and (Test-Path $regPath -PathType Leaf)) {
+            return $regPath
+        }
+    } catch {}
+    $cmd = Get-Command msedge -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source -PathType Leaf)) {
+        return $cmd.Source
+    }
+    return ""
+}
+
 function Open-ReaderInBrowser {
-    # Respect the user's Windows system default browser (Chrome, Edge, etc.)
-    Start-Process "$BaseUrl/" | Out-Null
+    $targetUrl = "$BaseUrl/"
+    # Prefer Microsoft Edge for the richest selection of free multilingual neural TTS voices
+    $edgeExe = Find-EdgeExe
+    if ($edgeExe) {
+        Start-Process -FilePath $edgeExe -ArgumentList $targetUrl | Out-Null
+        return
+    }
+    Start-Process $targetUrl | Out-Null
 }
 
 function Start-ReaderService([switch]$OpenBrowser, [switch]$EnableAutoShutdown) {
