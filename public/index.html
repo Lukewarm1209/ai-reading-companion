@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Economist · Gemini 智能伴读与语法精讲台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="economist-badge">The Economist</div>
+      <div class="topbar-nav">
+        <button id="btnNavShelf" class="nav-view-btn active" title="管理全刊分类书架与搜索筛选">
+          <span>📚 已解析文章书架</span>
+          <span id="navShelfCount" class="pill-count">0</span>
+        </button>
+        <button id="btnNavReader" class="nav-view-btn" title="进入逐句伴读与语法精讲工作台">
+          <span>📖 精读伴读台</span>
+          <span id="navReaderTitle" class="nav-reader-sub">点击文章进入</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btnOpenExternal" class="btn btn-outline" title="在系统 Chrome/Edge 浏览器中打开以获得扬声器声音与麦克风权限">
+        <span>🌐 在系统浏览器打开</span>
+      </button>
+      <button id="btnImportPdf" class="btn btn-primary" title="导入本地经济学人 PDF 或英文文章">
+        <span>＋ 导入 PDF 刊物</span>
+      </button>
+      <button id="btnVocabDrawer" class="btn btn-ghost" title="查看收藏的生词与句型">
+        <span>📓 生词本</span>
+        <span id="vocabCountBadge" class="pill-count">0</span>
+      </button>
+      <button id="btnThemeToggle" class="btn btn-ghost" title="切换护眼暗色/纸质亮色主题">
+        <span id="themeIcon">🌙</span>
+      </button>
+      <button id="btnSettings" class="btn btn-outline" title="配置解析引擎（默认 Antigravity Ultra 免 Key）、API Key 与语音参数">
+        <span id="apiStatusDot" class="status-dot"></span>
+        <span id="apiStatusLabel">引擎设置</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Muted IDE Preview Warning Banner (shown automatically only inside muted preview webviews) -->
+  <div id="idePreviewBanner" class="preview-banner hidden">
+    <span>🔇 <strong>当前处于 IDE 静音预览窗</strong>（仅显示画面、无扬声器声音与麦克风）。请切换到系统 <strong>Chrome / Edge 浏览器</strong> 收听朗读与语音提问：</span>
+    <button id="btnOpenExternalBanner" class="btn btn-primary btn-sm">🌐 一键在系统浏览器打开</button>
+  </div>
+
+  <!-- Page 1: Dedicated Full-Page Bookshelf Management & Search/Filter Center -->
+  <div id="shelfPage" class="shelf-page">
+    <aside class="shelf-categories">
+      <div class="sidebar-header">
+        <span>🗂 期刊栏目分类</span>
+        <button id="btnRefreshShelf" class="btn-link" title="重新扫描本地文章目录">🔄 刷新</button>
+      </div>
+      <div id="shelfCategoryList" class="shelf-cat-list"></div>
+    </aside>
+
+    <section class="shelf-main">
+      <div class="shelf-filter-bar">
+        <div class="shelf-search-row">
+          <div class="shelf-search-box">
+            <span class="search-icon">🔍</span>
+            <input
+              type="text"
+              id="shelfSearchInput"
+              placeholder="搜寻标题、中文导读、英文原句、地道词汇或主题标签（例如 China, AI, Buffett, tariff, housing, 倒装）…"
+            />
+            <button id="btnClearSearch" class="search-clear hidden" title="清空搜寻词">×</button>
+          </div>
+        </div>
+
+        <div class="shelf-filters-row">
+          <div class="shelf-filter-group">
+            <label class="speed-label">
+              <span>期刊</span>
+              <select id="shelfIssueSelect">
+                <option value="ALL">全部期刊来源</option>
+              </select>
+            </label>
+
+            <label class="speed-label">
+              <span>状态</span>
+              <select id="shelfStatusSelect">
+                <option value="ALL">全部状态</option>
+                <option value="unread">未精读</option>
+                <option value="done">✓ 已精读</option>
+                <option value="notes">💬 含问答笔记</option>
+              </select>
+            </label>
+
+            <label class="speed-label">
+              <span>排序</span>
+              <select id="shelfSortSelect">
+                <option value="page_asc" selected>按期刊页码顺序 (p.7 → p.82)</option>
+                <option value="recent">按最近导入/更新</option>
+                <option value="short_first">按篇幅由短到长（碎片精读）</option>
+                <option value="long_first">按篇幅由长到短（深度长文）</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="shelf-layout-switch">
+            <button id="btnLayoutGrouped" class="chip-toggle active">按栏目分组</button>
+            <button id="btnLayoutGrid" class="chip-toggle">卡片平铺</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="shelf-stats-bar">
+        <div id="shelfStatsSummary" class="shelf-stats-text">正在加载文章书架…</div>
+        <button id="btnResetFilters" class="btn-link hidden">重置全部筛选条件</button>
+      </div>
+
+      <div id="shelfCardsContainer" class="shelf-cards-scroll"></div>
+    </section>
+  </div>
+
+  <!-- Page 2: Spacious 2-Column Reader & Tutor Workspace -->
+  <div id="readerWorkspace" class="workspace workspace-reader hidden">
+    <!-- Center Reader Stage -->
+    <main class="reader-pane" id="readerPane">
+      <!-- Sticky Audio Player Bar -->
+      <div class="player-bar">
+        <div class="player-controls">
+          <button id="btnBackToShelf" class="btn btn-outline btn-sm" title="返回文章书架管理中心">← 返回书架</button>
+          <button id="btnPrevSent" class="icon-btn" title="上一句 (←)">⏮</button>
+          <button id="btnPlayPause" class="play-btn" title="连续朗读 / 暂停">
+            <span id="playBtnIcon">▶</span>
+            <span id="playBtnLabel">朗读全文</span>
+          </button>
+          <button id="btnNextSent" class="icon-btn" title="下一句 (→)">⏭</button>
+          <button id="btnLoopSent" class="chip-toggle" title="单句循环跟读 (Shadowing)">🔁 单句跟读</button>
+        </div>
+
+        <div class="player-options">
+          <label class="speed-label" title="选择朗读引擎（推荐免Key无限英音，或在Gemini超额时自动平滑切换）">
+            <span>语音</span>
+            <select id="selectTtsEngine">
+              <option value="browser" selected>免Key无限英音 (推荐Edge自然英音)</option>
+              <option value="auto">智能 (Gemini按段省额度 / 超额自动免Key)</option>
+              <option value="gemini">仅用 Gemini TTS (按段省80%额度)</option>
+            </select>
+          </label>
+          <label class="speed-label" title="朗读播放倍速">
+            <span>倍速</span>
+            <select id="selectSpeed">
+              <option value="0.8">0.8x 慢速精听</option>
+              <option value="0.9">0.9x</option>
+              <option value="1.0" selected>1.0x 原速</option>
+              <option value="1.15">1.15x</option>
+              <option value="1.3">1.3x 泛听</option>
+            </select>
+          </label>
+          <button id="btnToggleZh" class="chip-toggle" title="显示或隐藏逐句中文译文">译 双语对照</button>
+          <button id="btnToggleArticleDone" class="chip-toggle" title="标记本文已精读完成">✓ 标为已学</button>
+          <button id="btnPrevArticle" class="icon-btn" title="切换上一篇文章">◀</button>
+          <button id="btnNextArticle" class="icon-btn" title="切换下一篇文章">▶</button>
+        </div>
+
+        <div id="ttsStatusText" class="tts-status">点击任意句子或按「朗读全文」开始</div>
+      </div>
+
+      <!-- Article Editorial Content -->
+      <article id="articleContainer" class="editorial-article">
+        <!-- Populated dynamically by app.js -->
+      </article>
+    </main>
+
+    <!-- Right Tutor Pane: Context-Aware Text & Voice Interruption Q&A -->
+    <section class="tutor-pane">
+      <div class="tutor-header">
+        <div>
+          <div class="tutor-title">🎓 Gemini 随身精读外教</div>
+          <div class="tutor-sub">点击句子、划选词组或随时语音打断提问</div>
+        </div>
+        <button id="btnClearChat" class="btn-link" title="清空当前文章对话">清空记录</button>
+      </div>
+
+      <!-- Current Anchor Sentence Banner -->
+      <div class="anchor-card" id="anchorCard">
+        <div class="anchor-header">
+          <span class="anchor-tag">📍 当前锚定句 <span id="anchorIndexLabel">#1</span></span>
+          <button id="btnPlayAnchor" class="btn-mini" title="用 Gemini TTS 单独朗读此句">🔊 读此句</button>
+        </div>
+        <div id="anchorSentenceText" class="anchor-text">点击左侧任意英语句子即可锚定提问上下文</div>
+        <div id="selectedPhraseRow" class="selected-phrase-row hidden">
+          <span>划选片段：</span>
+          <strong id="selectedPhraseText"></strong>
+          <button id="btnClearSelection" class="btn-clear-sel" title="取消片段限定">×</button>
+        </div>
+        <div class="quick-chips">
+          <button class="quick-chip" data-mode="grammar">📐 语法主干与从句拆解</button>
+          <button class="quick-chip" data-mode="meaning">🌍 句意与背景深读</button>
+          <button class="quick-chip" data-mode="vocab">✍️ 地道词汇与仿写</button>
+        </div>
+      </div>
+
+      <!-- Chat Messages List -->
+      <div id="chatMessages" class="chat-messages"></div>
+
+      <!-- Voice Interruption & Text Input Footer -->
+      <div class="tutor-input-area">
+        <!-- Voice Interruption Bar -->
+        <div class="voice-interrupt-row">
+          <button id="btnVoiceInterrupt" class="voice-btn" title="随时暂停朗读并用麦克风提问 (快捷键 Alt+V)">
+            <span id="voiceBtnIcon">🎙️</span>
+            <span id="voiceBtnText">语音打断提问 (Alt+V)</span>
+          </button>
+          <button id="btnResumeReading" class="resume-btn hidden" title="答疑完毕，继续刚才的原文朗读">
+            ▶ 继续读原文
+          </button>
+        </div>
+
+        <!-- Live Recording Meter (shown while recording) -->
+        <div id="recordingBar" class="recording-bar hidden">
+          <div class="rec-dot"></div>
+          <span class="rec-hint">正在聆听（中英文均可提问）… 讲完再点一次发送</span>
+          <div class="meter-track"><div id="meterFill" class="meter-fill"></div></div>
+          <button id="btnCancelRec" class="btn-mini-cancel">取消</button>
+        </div>
+
+        <!-- Text Question Form -->
+        <form id="questionForm" class="question-form">
+          <textarea
+            id="questionInput"
+            rows="2"
+            placeholder="输入你的语法或内容疑问（Enter 发送，Shift+Enter 换行）…"
+          ></textarea>
+          <button type="submit" id="btnSendQuestion" class="send-btn">提问</button>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <!-- Floating Text Selection Toolbar -->
+  <div id="selectionToolbar" class="selection-toolbar hidden">
+    <button data-sel-action="grammar">🧩 问语法结构</button>
+    <button data-sel-action="vocab">💡 问语境词义</button>
+    <button data-sel-action="speak">🔊 发音</button>
+    <button data-sel-action="save">⭐ 存生词本</button>
+  </div>
+
+  <!-- Modal 1: PDF & Text Importer -->
+  <div id="importModal" class="modal-backdrop hidden">
+    <div class="modal modal-large">
+      <div class="modal-header">
+        <h3>📄 导入《经济学人》PDF 刊物或文章</h3>
+        <button class="modal-close" data-close-modal="importModal">×</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-import-tab="pdf">PDF 视觉多栏智能解析（推荐）</button>
+        <button class="tab-btn" data-import-tab="text">粘贴纯英文文章解析</button>
+      </div>
+
+      <!-- Tab A: PDF Import -->
+      <div id="importTabPdf" class="modal-body">
+        <div id="localPdfsBox" class="local-pdfs-box hidden"></div>
+        <div id="pdfDropZone" class="drop-zone">
+          <input type="file" id="pdfFileInput" accept="application/pdf,.pdf" class="hidden" />
+          <div class="drop-icon">📰</div>
+          <div class="drop-title">点击选择或拖拽《经济学人》PDF 到此处</div>
+          <div class="drop-hint">支持整期周刊（80~100页）或单篇导出 PDF · Gemini 自动还原双栏/三栏排版并剔除广告</div>
+        </div>
+
+        <div id="pdfWorkspace" class="pdf-workspace hidden">
+          <div class="pdf-info-bar">
+            <div>
+              <strong id="pdfFileNameLabel">economist.pdf</strong>
+              <span id="pdfMetaLabel" class="muted-small"></span>
+            </div>
+            <button id="btnScanToc" class="btn btn-outline btn-sm" title="用 Gemini 识别前几页目录">
+              🔍 扫描目录页 (第2-5页)
+            </button>
+          </div>
+
+          <div id="tocResultBox" class="toc-result-box hidden"></div>
+
+          <div class="page-range-controls">
+            <label>
+              <span>要解析的 PDF 页码范围：</span>
+              <input
+                type="text"
+                id="pageRangeInput"
+                placeholder="例如: 1-3 或 9-12, 15（点击下方缩略图可点选页码）"
+              />
+            </label>
+            <div class="preview-pager">
+              <button id="btnThumbPrev" class="btn btn-ghost btn-sm">◀ 上组预览</button>
+              <span id="thumbRangeLabel" class="muted-small">第 1-8 页</span>
+              <button id="btnThumbNext" class="btn btn-ghost btn-sm">下组预览 ▶</button>
+            </div>
+          </div>
+
+          <div id="pdfThumbGrid" class="pdf-thumb-grid"></div>
+
+          <div id="parseProgressBox" class="progress-box hidden">
+            <div id="parseProgressText" class="progress-text">正在调用 Gemini 解析版面…</div>
+            <div class="progress-bar-bg"><div id="parseProgressFill" class="progress-bar-fill"></div></div>
+          </div>
+
+          <div class="modal-footer">
+            <span class="muted-small">提示：整本期刊建议按感兴趣的文章页码分批解析（每次 1~12 页最精准快速）</span>
+            <button id="btnStartPdfParse" class="btn btn-primary">✨ 开始 Gemini 智能解析</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab B: Raw Text Import -->
+      <div id="importTabText" class="modal-body hidden">
+        <label class="form-field">
+          <span>文章标题（可选，留空由 Gemini 自动识别）</span>
+          <input type="text" id="rawTitleInput" placeholder="例如: The Productivity Paradox" />
+        </label>
+        <label class="form-field">
+          <span>粘贴英文正文</span>
+          <textarea id="rawTextInput" rows="10" placeholder="将合法订阅或复制的经济学人英文全文粘贴到这里…"></textarea>
+        </label>
+        <div class="modal-footer">
+          <span id="rawParseStatus" class="muted-small"></span>
+          <button id="btnStartTextParse" class="btn btn-primary">✨ Gemini 分句与精读解析</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Gemini API Settings -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>⚙️ 解析引擎与语音伴读设置</h3>
+        <button class="modal-close" data-close-modal="settingsModal">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="form-field">
+          <span>解析与外教问答引擎</span>
+          <select id="selectAiProvider">
+            <option value="antigravity">Antigravity 引擎（使用 Ultra 套餐额度 · 免 API Key 推荐）</option>
+            <option value="gemini_api">Google Gemini API Key（自备密钥直连）</option>
+          </select>
+        </label>
+
+        <div id="agSettingsBox" class="ag-settings-box">
+          <label class="form-field">
+            <span>Antigravity 解析与问答模型（同时用于 PDF 解析、逐句语法拆解与语音提问）</span>
+            <select id="selectAgModel">
+              <option value="gemini-helium-high">Gemini Helium (High)（推荐：高效精读与语法拆解）</option>
+              <option value="gemini-helium-medium">Gemini Helium (Medium)（均衡提速）</option>
+              <option value="gemini-helium-low">Gemini Helium (Low)（极速轻量）</option>
+              <option value="gemini-helium-xhigh">Gemini Helium (XHigh)（深度推演）</option>
+              <option value="gemini-4-hydrogen-high">Gemini Hydrogen (High)（高速通用）</option>
+              <option value="flash">Flash（自动档位）</option>
+              <option value="gemini-4-neon-high">Gemini Neon (High)（前沿深度推理）</option>
+              <option value="gemini-4-carbon-high">Gemini Carbon (High)（旗舰最高精度）</option>
+              <option value="pro">Pro（自动档位）</option>
+            </select>
+          </label>
+          <div class="ag-settings-hint">✅ 当前使用 Antigravity Ultra 套餐额度，无需填写 Gemini API Key。</div>
+        </div>
+
+        <label class="form-field checkbox-inline">
+          <input type="checkbox" id="chkAutoSpeakReply" checked />
+          <span>外教答疑后自动语音播报解答</span>
+        </label>
+
+        <details id="geminiApiDetails" class="settings-details">
+          <summary>🔑 可选：Gemini API Key 与原生 TTS 配置（切换为 Gemini API 模式或启用原生 TTS 时展开）</summary>
+          <div class="settings-details-body">
+            <label class="form-field">
+              <span>Gemini API Key（仅在选择 Gemini API 直连或原生 TTS 时需要）</span>
+              <input type="password" id="inputApiKey" placeholder="AIzaSy..." autocomplete="off" />
+            </label>
+
+            <label class="form-field">
+              <span>API Base URL（默认官方地址，如有自定义网关可修改）</span>
+              <input type="text" id="inputBaseUrl" value="https://generativelanguage.googleapis.com" />
+            </label>
+
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>PDF 解析模型</span>
+                <select id="selectParseModel">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（快速高性价比）</option>
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen（新一代高速多模态）</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（极速轻量）</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro（复杂版面稳定版）</option>
+                  <option value="gemini-4-neon">gemini-4-neon（前沿深度推理）</option>
+                  <option value="gemini-4-carbon">gemini-4-carbon（旗舰最高精度）</option>
+                </select>
+              </label>
+
+              <label class="form-field">
+                <span>语法与内容问答模型</span>
+                <select id="selectQaModel">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（秒回响应）</option>
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen（新一代高速精讲）</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro（深度语法与政经剖析）</option>
+                  <option value="gemini-4-neon">gemini-4-neon（深度推理精讲）</option>
+                  <option value="gemini-4-carbon">gemini-4-carbon（旗舰最高精度）</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="form-grid-2">
+              <label class="form-field">
+                <span>Gemini TTS 朗读模型（支持自动匹配）</span>
+                <input type="text" id="inputTtsModel" list="ttsModelList" value="gemini-3.8-flash-lite-tts" />
+                <datalist id="ttsModelList">
+                  <option value="gemini-3.8-flash-lite-tts">推荐：低延迟高配额单人朗读</option>
+                  <option value="gemini-3.8-flash-tts">旗舰：高表现力播音级朗读</option>
+                </datalist>
+              </label>
+
+              <label class="form-field">
+                <span>Gemini TTS 声音角色</span>
+                <select id="selectTtsVoice">
+                  <option value="Kore">Kore（清晰知性播音女声）</option>
+                  <option value="Charon">Charon（沉稳新闻男声）</option>
+                  <option value="Zephyr">Zephyr（明亮自然声线）</option>
+                  <option value="Puck">Puck（轻快活力男声）</option>
+                  <option value="Aoede">Aoede（温和叙事女声）</option>
+                  <option value="Fenrir">Fenrir（浑厚深沉男声）</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="form-field">
+              <span>原文朗读腔调引导</span>
+              <select id="selectAccentMode">
+                <option value="british">英式新闻播音腔 (British Broadcast)</option>
+                <option value="verbatim">纯净默认直读 (Default Verbatim)</option>
+              </select>
+            </label>
+          </div>
+        </details>
+
+        <div id="settingsTestResult" class="test-result"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnTestApi" class="btn btn-outline">🔌 测试连接</button>
+        <button id="btnSaveSettings" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Vocabulary & Sentence Notebook -->
+  <div id="vocabModal" class="modal-backdrop hidden">
+    <div class="modal modal-large">
+      <div class="modal-header">
+        <h3>📓 经济学人生词与长难句笔记本</h3>
+        <button class="modal-close" data-close-modal="vocabModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="vocab-toolbar">
+          <span id="vocabTotalInfo" class="muted-small">共 0 条收藏</span>
+          <div class="vocab-export-btns">
+            <button id="btnExportAnki" class="btn btn-outline btn-sm">📥 导出 Anki 卡片 (.tsv)</button>
+            <button id="btnExportMd" class="btn btn-outline btn-sm">📝 导出 Markdown 笔记 (.md)</button>
+          </div>
+        </div>
+        <div id="vocabListContainer" class="vocab-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: Edit Article Category & Tags -->
+  <div id="categoryModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>🏷️ 修改文章栏目分类与标签</h3>
+        <button class="modal-close" data-close-modal="categoryModal">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="catModalArticleTitle" class="vocab-meaning"></div>
+        <label class="form-field">
+          <span>选择标准栏目分类</span>
+          <select id="selectEditCategory"></select>
+        </label>
+        <label class="form-field">
+          <span>或输入自定义分类名称（填写后优先使用自定义分类）</span>
+          <input type="text" id="inputCustomCategory" placeholder="留空则使用上方下拉选择的标准分类" />
+        </label>
+        <label class="form-field">
+          <span>主题标签（用逗号分隔，便于书架检索筛选）</span>
+          <input type="text" id="inputEditTags" placeholder="例如: China, Manufacturing, Robotics, Trade" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <span class="muted-small">修改结果会自动持久化到本地文章库</span>
+        <button id="btnSaveCategory" class="btn btn-primary">保存分类</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- Local PDF Libraries & Application Scripts -->
+  <script src="/vendor/pdf-lib.min.js"></script>
+  <script src="/vendor/pdf.min.js"></script>
+  <script src="/sample-article.js"></script>
+  <script src="/pdf-helper.js"></script>
+  <script src="/gemini.js"></script>
+  <script src="/audio-recorder.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

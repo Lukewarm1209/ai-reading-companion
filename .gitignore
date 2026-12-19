@@ -1,0 +1,9 @@
+# Copyrighted source PDFs and personal local reading/audio data
+pdfs/
+data/
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+.vscode/

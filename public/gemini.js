@@ -1,0 +1,794 @@
+// Gemini API Client:
+// 1. PDF Multimodal Layout & Sentence Parser (gemini-2.5-flash / gemini-2.5-pro)
+// 2. Table of Contents (TOC) Scanner for full issues
+// 3. Gemini Native TTS (gemini-2.5-flash-preview-tts) with PCM->WAV header wrapping & local disk cache
+// 4. Context-Aware Text & Multimodal Voice Interruption Q&A (Grammar + Content + Spoken Teacher Reply)
+
+window.GeminiService = (function () {
+  const STORAGE_KEY = "economist_gemini_settings_v1";
+
+  const DEFAULT_SETTINGS = {
+    aiProvider: "antigravity", // "antigravity" | "gemini_api"
+    antigravityModel: "gemini-helium-high",
+    apiKey: "",
+    baseUrl: "https://generativelanguage.googleapis.com",
+    parseModel: "gemini-2.5-flash",
+    qaModel: "gemini-2.5-flash",
+    ttsModel: "gemini-3.8-flash-lite-tts",
+    ttsVoice: "Kore",
+    ttsAccentMode: "verbatim",
+    autoSpeakReply: true,
+    autoResumeAfterVoiceQA: false,
+  };
+
+  let antigravityAvailable = false;
+
+  const DEPRECATED_TTS_MODELS = new Set([
+    "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-pro-preview-tts",
+    "gemini-3.1-flash-tts-preview",
+  ]);
+
+  // In-memory audio blob URL cache for instant replay & N+1 prefetching
+  const memoryAudioCache = new Map();
+  const inflightAudioPromises = new Map();
+  let cachedDiscoveredModels = null;
+
+  function getSettings() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+      const merged = { ...DEFAULT_SETTINGS, ...saved };
+      // Auto-migrate deprecated preview TTS model IDs saved in older sessions
+      if (!merged.ttsModel || DEPRECATED_TTS_MODELS.has(merged.ttsModel)) {
+        merged.ttsModel = DEFAULT_SETTINGS.ttsModel;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      }
+      return merged;
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  function saveSettings(partial) {
+    const merged = { ...getSettings(), ...partial };
+    merged.baseUrl = (merged.baseUrl || DEFAULT_SETTINGS.baseUrl).trim().replace(/\/+$/, "");
+    merged.apiKey = (merged.apiKey || "").trim();
+    if (!merged.ttsModel || DEPRECATED_TTS_MODELS.has(merged.ttsModel)) {
+      merged.ttsModel = DEFAULT_SETTINGS.ttsModel;
+    }
+    cachedDiscoveredModels = null;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    return merged;
+  }
+
+  function ensureApiKey() {
+    const s = getSettings();
+    if (!s.apiKey) {
+      throw new Error("尚未配置 Gemini API Key，请点击右上角「引擎设置」填写密钥或切换至 Antigravity 引擎。");
+    }
+    return s;
+  }
+
+  async function checkAntigravityStatus() {
+    try {
+      const res = await fetch("/api/antigravity/status");
+      if (!res.ok) {
+        antigravityAvailable = false;
+        return false;
+      }
+      const data = await res.json();
+      antigravityAvailable = Boolean(data && data.available);
+      return antigravityAvailable;
+    } catch {
+      antigravityAvailable = false;
+      return false;
+    }
+  }
+
+  function isUsingAntigravity() {
+    return getSettings().aiProvider === "antigravity" && antigravityAvailable;
+  }
+
+  async function runAntigravityJob(payload) {
+    const startRes = await fetch("/api/antigravity/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const startData = await startRes.json().catch(() => ({}));
+    if (!startRes.ok || !startData.ok || !startData.jobId) {
+      throw new Error(startData.error || `启动 Antigravity 解析失败 (HTTP ${startRes.status})`);
+    }
+
+    const jobId = startData.jobId;
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 750));
+      const pollRes = await fetch(`/api/antigravity/poll/${encodeURIComponent(jobId)}`);
+      const pollData = await pollRes.json().catch(() => ({}));
+      if (!pollRes.ok) {
+        throw new Error(pollData.error || `轮询 Antigravity 状态失败 (HTTP ${pollRes.status})`);
+      }
+      if (pollData.done) {
+        if (!pollData.ok) {
+          throw new Error(pollData.error || "Antigravity 解析失败");
+        }
+        return pollData.result;
+      }
+    }
+    throw new Error("Antigravity 解析超时（超过 180 秒），请重试。");
+  }
+
+  // Relay through same-origin /api/gemini-proxy so built-in WebViews & system proxies always work
+  async function geminiHttpRequest(targetUrl, method = "POST", payloadObj = null) {
+    let res;
+    try {
+      res = await fetch("/api/gemini-proxy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: targetUrl,
+          method,
+          body: payloadObj ? JSON.stringify(payloadObj) : "",
+        }),
+      });
+    } catch {
+      // Fallback to direct browser fetch if local proxy endpoint isn't present
+      res = await fetch(targetUrl, {
+        method,
+        headers: payloadObj ? { "Content-Type": "application/json" } : undefined,
+        body: payloadObj ? JSON.stringify(payloadObj) : undefined,
+      });
+    }
+
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  async function discoverModels(forceRefresh = false) {
+    if (cachedDiscoveredModels && !forceRefresh) {
+      return cachedDiscoveredModels;
+    }
+    const s = ensureApiKey();
+    const listUrl = `${s.baseUrl}/v1beta/models?pageSize=100&key=${encodeURIComponent(s.apiKey)}`;
+    const { ok, data } = await geminiHttpRequest(listUrl, "GET");
+    if (!ok || !Array.isArray(data.models)) {
+      return { ttsModels: [], textModels: [] };
+    }
+
+    const allCapable = data.models
+      .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+      .map((m) => String(m.name || "").replace(/^models\//, ""))
+      .filter(Boolean);
+
+    const ttsModels = allCapable.filter((id) => /tts/i.test(id));
+    const textModels = allCapable.filter((id) => /^gemini/i.test(id) && !/tts|image|embedding|veo|imagen/i.test(id));
+
+    // Prioritize flagship 3.8 TTS models first
+    ttsModels.sort((a, b) => {
+      const score = (x) =>
+        x === "gemini-3.8-flash-lite-tts" ? 0 : x === "gemini-3.8-flash-tts" ? 1 : x.includes("3.8") ? 2 : 3;
+      return score(a) - score(b);
+    });
+
+    cachedDiscoveredModels = { ttsModels, textModels };
+    return cachedDiscoveredModels;
+  }
+
+  async function callGenerateContent(model, payload, options = {}) {
+    const s = ensureApiKey();
+    const makeUrl = (m) =>
+      `${s.baseUrl}/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(s.apiKey)}`;
+
+    let activeModel = model;
+    let { ok, status, data } = await geminiHttpRequest(makeUrl(activeModel), "POST", payload);
+
+    // Self-heal if model ID was deprecated or unavailable (404 / not found / not supported)
+    const errMsg = data?.error?.message || "";
+    if (!ok && (status === 404 || /not found|not supported|deprecated/i.test(errMsg))) {
+      const discovered = await discoverModels(true);
+      const pool = options.isTts ? discovered.ttsModels : discovered.textModels;
+      const replacement = pool.find((m) => m !== activeModel);
+      if (replacement) {
+        if (options.isTts) {
+          saveSettings({ ttsModel: replacement });
+        }
+        activeModel = replacement;
+        const retry = await geminiHttpRequest(makeUrl(activeModel), "POST", payload);
+        ok = retry.ok;
+        status = retry.status;
+        data = retry.data;
+      }
+    }
+
+    if (!ok) {
+      const detail = data?.error?.message || `HTTP ${status}`;
+      const err = new Error(`Gemini API (${activeModel}): ${detail}`);
+      err.status = status;
+      throw err;
+    }
+    return data;
+  }
+
+  function extractTextFromResponse(data) {
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    return parts.map((p) => p.text || "").join("").trim();
+  }
+
+  async function testConnection() {
+    const s = getSettings();
+    if (s.aiProvider === "antigravity") {
+      const avail = await checkAntigravityStatus();
+      if (!avail) {
+        throw new Error("当前未检测到本地 Antigravity 服务，请确认从 Antigravity 内启动本应用，或切换为 Gemini API Key 模式。");
+      }
+      const ping = await runAntigravityJob({
+        taskType: "ask",
+        model: s.antigravityModel || "flash",
+        article: { section: "Ping", title: "Health Check", subtitle: "", paragraphs: [{ sentences: [{ en: "Ready." }] }] },
+        anchorSentence: "Ready.",
+        anchorParagraphText: "Ready.",
+        questionText: "只回复：连接正常",
+        mode: "auto",
+        recentHistory: [],
+      });
+      const replyPreview = (ping?.spoken_reply || ping?.answer_markdown || "OK").slice(0, 40);
+      return `Antigravity Ultra 引擎连接成功！（模型: ${s.antigravityModel || "flash"} · 免 API Key · 返回: ${replyPreview}）`;
+    }
+    ensureApiKey();
+    const discovered = await discoverModels(true);
+    let activeTts = s.ttsModel;
+    if (discovered.ttsModels.length > 0 && !discovered.ttsModels.includes(activeTts)) {
+      activeTts = discovered.ttsModels[0];
+      saveSettings({ ttsModel: activeTts });
+    }
+    let activeText = s.parseModel;
+    if (discovered.textModels.length > 0 && !discovered.textModels.includes(activeText)) {
+      const preferred =
+        discovered.textModels.find((m) => /flash/i.test(m)) || discovered.textModels[0];
+      activeText = preferred;
+      saveSettings({ parseModel: preferred, qaModel: preferred });
+    }
+
+    const textRes = await callGenerateContent(activeText, {
+      contents: [{ role: "user", parts: [{ text: "Reply with OK." }] }],
+      generationConfig: { maxOutputTokens: 16 },
+    });
+    const textReply = extractTextFromResponse(textRes) || "OK";
+
+    // Also verify Gemini TTS audio generation!
+    const ttsRes = await callGenerateContent(
+      activeTts,
+      {
+        contents: [{ role: "user", parts: [{ text: "Hello from The Economist." }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: s.ttsVoice || "Kore" },
+            },
+          },
+        },
+      },
+      { isTts: true }
+    );
+    const hasAudio = (ttsRes?.candidates?.[0]?.content?.parts || []).some((p) => p.inlineData?.data);
+    if (!hasAudio) {
+      throw new Error(`文本模型 (${activeText}) 可用，但语音模型 (${activeTts}) 未返回音频数据。`);
+    }
+    const finalSettings = getSettings();
+    return `文本模型 (${activeText}: ${textReply}) 与语音模型 (${finalSettings.ttsModel}) 均测试成功！`;
+  }
+
+  // Scan Table of Contents from early PDF pages
+  async function scanTableOfContents(inlineParts) {
+    const s = ensureApiKey();
+    const prompt = `You are inspecting pages from The Economist magazine (likely Table of Contents / Contents pages).
+Extract a clean JSON list of articles listed on these pages so the reader can pick which pages to parse.
+If printed page numbers appear, return them accurately.`;
+
+    const schema = {
+      type: "OBJECT",
+      properties: {
+        issue_date_or_title: { type: "STRING" },
+        items: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              section: { type: "STRING" },
+              title: { type: "STRING" },
+              printed_page: { type: "STRING" },
+            },
+            required: ["section", "title", "printed_page"],
+          },
+        },
+      },
+      required: ["items"],
+    };
+
+    const data = await callGenerateContent(s.parseModel, {
+      contents: [{ role: "user", parts: [...inlineParts, { text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: schema,
+        temperature: 0.1,
+      },
+    });
+
+    return JSON.parse(extractTextFromResponse(data));
+  }
+
+  // Parse multi-column Economist PDF pages into structured sentence-indexed articles
+  async function parseEconomistPages(inlineParts, pageRangeLabel) {
+    const s = ensureApiKey();
+    const systemPrompt = `You are an expert editorial typesetter and English reading tutor specializing in The Economist magazine.
+Carefully inspect the provided PDF page(s) (${pageRangeLabel}) and extract ALL editorial articles in exact reading order:
+1. Reconstruct multi-column layouts (2-column or 3-column) faithfully without scrambling columns or breaking hyphenated words across line wraps.
+2. EXCLUDE full-page advertisements, running page headers/footers, page numbers, subscription promos, and isolated chart axis numbers. (Brief informative photo/chart captions may be omitted so the prose reads smoothly aloud.)
+3. Preserve every sentence of the article body VERBATIM in English ("en"). Do NOT summarize or skip body paragraphs!
+4. Split each paragraph cleanly into individual sentences ("sentences"). For each sentence, provide:
+   - "en": exact original English sentence from the magazine
+   - "zh": fluent, accurate Chinese translation for study reference
+5. Provide "summary_zh" (concise 2-3 sentence Chinese background & core thesis summary) and 4-8 high-value "vocabulary" items (idioms, puns, allusions, advanced collocations, or inversion structures from the article, with IPA phonetic, Chinese meaning in context, and Economist stylistic note).`;
+
+    const articleSchema = {
+      type: "OBJECT",
+      properties: {
+        articles: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              section: { type: "STRING", description: "Section name e.g. Leaders, Briefing, United States, Finance & economics, Britain, Business" },
+              title: { type: "STRING", description: "Main headline of the article" },
+              subtitle: { type: "STRING", description: "Rubric / sub-headline deck under the title, or empty string" },
+              summary_zh: { type: "STRING", description: "2-3 sentence Chinese overview of background and core argument" },
+              paragraphs: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    sentences: {
+                      type: "ARRAY",
+                      items: {
+                        type: "OBJECT",
+                        properties: {
+                          en: { type: "STRING" },
+                          zh: { type: "STRING" },
+                        },
+                        required: ["en", "zh"],
+                      },
+                    },
+                  },
+                  required: ["sentences"],
+                },
+              },
+              vocabulary: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    word: { type: "STRING" },
+                    phonetic: { type: "STRING" },
+                    meaning_zh: { type: "STRING" },
+                    economist_usage: { type: "STRING" },
+                  },
+                  required: ["word", "phonetic", "meaning_zh", "economist_usage"],
+                },
+              },
+            },
+            required: ["section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
+          },
+        },
+      },
+      required: ["articles"],
+    };
+
+    const data = await callGenerateContent(s.parseModel, {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [
+        {
+          role: "user",
+          parts: [
+            ...inlineParts,
+            {
+              text: `Parse all editorial articles on PDF pages ${pageRangeLabel} into the required JSON schema. Keep every English sentence verbatim.`,
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: articleSchema,
+        temperature: 0.15,
+        maxOutputTokens: 32768,
+      },
+    });
+
+    const rawText = extractTextFromResponse(data);
+    const parsed = JSON.parse(rawText);
+    return parsed.articles || [];
+  }
+
+  async function parsePdfViaAntigravity({ pdfName, pdfBase64, pages, pageRangeLabel }) {
+    const s = getSettings();
+    const res = await runAntigravityJob({
+      taskType: "parse_pdf",
+      model: s.antigravityModel || "flash",
+      pdfName: pdfName || "",
+      pdfBase64: pdfBase64 || "",
+      pages: pages || [],
+      pageRangeLabel: pageRangeLabel || "",
+    });
+    return (res && res.articles) || [];
+  }
+
+  async function scanTocViaAntigravity({ pdfName, pdfBase64 }) {
+    const s = getSettings();
+    return runAntigravityJob({
+      taskType: "scan_toc",
+      model: s.antigravityModel || "flash",
+      pdfName: pdfName || "",
+      pdfBase64: pdfBase64 || "",
+    });
+  }
+
+  // Parse raw plain text pasted by user via Gemini or Antigravity into the same structured format
+  async function parseRawTextArticle(rawText, customTitle = "") {
+    if (isUsingAntigravity()) {
+      const s = getSettings();
+      return runAntigravityJob({
+        taskType: "parse_text",
+        model: s.antigravityModel || "flash",
+        rawText,
+        customTitle,
+      });
+    }
+    const s = ensureApiKey();
+    const prompt = `Structure the following English article (from The Economist or similar journalism) verbatim into paragraphs and individual sentences, adding accurate Chinese sentence translations ("zh"), a concise Chinese summary ("summary_zh"), and 5-8 key vocabulary/expression notes ("vocabulary"). Do not alter or omit any English sentence.\n\n${customTitle ? "Title hint: " + customTitle + "\n\n" : ""}Article text:\n${rawText}`;
+
+    const singleSchema = {
+      type: "OBJECT",
+      properties: {
+        section: { type: "STRING" },
+        title: { type: "STRING" },
+        subtitle: { type: "STRING" },
+        summary_zh: { type: "STRING" },
+        paragraphs: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              sentences: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    en: { type: "STRING" },
+                    zh: { type: "STRING" },
+                  },
+                  required: ["en", "zh"],
+                },
+              },
+            },
+            required: ["sentences"],
+          },
+        },
+        vocabulary: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              word: { type: "STRING" },
+              phonetic: { type: "STRING" },
+              meaning_zh: { type: "STRING" },
+              economist_usage: { type: "STRING" },
+            },
+            required: ["word", "phonetic", "meaning_zh", "economist_usage"],
+          },
+        },
+      },
+      required: ["section", "title", "subtitle", "summary_zh", "paragraphs", "vocabulary"],
+    };
+
+    const data = await callGenerateContent(s.parseModel, {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: singleSchema,
+        temperature: 0.15,
+        maxOutputTokens: 16384,
+      },
+    });
+
+    return JSON.parse(extractTextFromResponse(data));
+  }
+
+  // Convert Base64 audio (raw L16 PCM or WAV) from Gemini TTS into a valid RIFF WAV Uint8Array
+  function base64PcmOrWavToWavBytes(base64Data, mimeType = "audio/L16;rate=24000") {
+    const binaryStr = atob(base64Data);
+    const rawBytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      rawBytes[i] = binaryStr.charCodeAt(i);
+    }
+
+    // Check if already a RIFF WAV container
+    if (
+      rawBytes.length > 44 &&
+      rawBytes[0] === 0x52 && // 'R'
+      rawBytes[1] === 0x49 && // 'I'
+      rawBytes[2] === 0x46 && // 'F'
+      rawBytes[3] === 0x46    // 'F'
+    ) {
+      return rawBytes;
+    }
+
+    // Parse sample rate from mimeType if present (default 24000 Hz for Gemini TTS)
+    let sampleRate = 24000;
+    const rateMatch = /rate=(\d+)/i.exec(mimeType || "");
+    if (rateMatch) {
+      sampleRate = parseInt(rateMatch[1], 10) || 24000;
+    }
+
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+    const blockAlign = (numChannels * bitsPerSample) / 8;
+    const dataSize = rawBytes.length;
+    const wavBuffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(wavBuffer);
+
+    function writeAscii(offset, str) {
+      for (let i = 0; i < str.length; i++) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    }
+
+    writeAscii(0, "RIFF");
+    view.setUint32(4, 36 + dataSize, true);
+    writeAscii(8, "WAVE");
+    writeAscii(12, "fmt ");
+    view.setUint32(16, 16, true); // PCM chunk size
+    view.setUint16(20, 1, true);  // AudioFormat = 1 (Linear PCM)
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, byteRate, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+    writeAscii(36, "data");
+    view.setUint32(40, dataSize, true);
+
+    const wavBytes = new Uint8Array(wavBuffer);
+    wavBytes.set(rawBytes, 44);
+    return wavBytes;
+  }
+
+  // Synthesize speech via Gemini Native TTS with memory + disk caching
+  async function synthesizeSpeech(text, cacheKey = null, options = {}) {
+    const s = ensureApiKey();
+    const voice = options.voice || s.ttsVoice || "Kore";
+    const effectiveKey = cacheKey ? `${cacheKey}_${voice}_${s.ttsAccentMode}` : null;
+
+    if (effectiveKey && memoryAudioCache.has(effectiveKey)) {
+      return memoryAudioCache.get(effectiveKey);
+    }
+
+    if (effectiveKey && inflightAudioPromises.has(effectiveKey)) {
+      return inflightAudioPromises.get(effectiveKey);
+    }
+
+    const promise = (async () => {
+      // 1. Check local disk cache on server.ps1
+      if (effectiveKey) {
+        try {
+          const cachedRes = await fetch(`/api/audio/${encodeURIComponent(effectiveKey)}`);
+          if (cachedRes.ok) {
+            const blob = await cachedRes.blob();
+            const url = URL.createObjectURL(blob);
+            memoryAudioCache.set(effectiveKey, url);
+            return url;
+          }
+        } catch {
+          // Ignore cache miss or network error
+        }
+      }
+
+      // 2. Call Gemini Native TTS API (pure verbatim transcript for Gemini 3.8 TTS)
+      const activeSettings = getSettings();
+      const data = await callGenerateContent(
+        activeSettings.ttsModel,
+        {
+          contents: [{ role: "user", parts: [{ text }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: voice,
+                },
+              },
+            },
+          },
+        },
+        { isTts: true }
+      );
+
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const audioPart = parts.find((p) => p.inlineData && p.inlineData.data);
+      if (!audioPart) {
+        throw new Error("Gemini TTS 未返回音频数据，请检查模型名称或配额。");
+      }
+
+      const wavBytes = base64PcmOrWavToWavBytes(
+        audioPart.inlineData.data,
+        audioPart.inlineData.mimeType || "audio/L16;rate=24000"
+      );
+
+      // 3. Persist WAV to local disk cache asynchronously
+      if (effectiveKey) {
+        fetch(`/api/audio/${encodeURIComponent(effectiveKey)}`, {
+          method: "POST",
+          headers: { "Content-Type": "audio/wav" },
+          body: wavBytes,
+        }).catch(() => {});
+      }
+
+      const blob = new Blob([wavBytes], { type: "audio/wav" });
+      const blobUrl = URL.createObjectURL(blob);
+      if (effectiveKey) {
+        memoryAudioCache.set(effectiveKey, blobUrl);
+      }
+      return blobUrl;
+    })();
+
+    if (effectiveKey) {
+      inflightAudioPromises.set(effectiveKey, promise);
+      promise.finally(() => inflightAudioPromises.delete(effectiveKey));
+    }
+
+    return promise;
+  }
+
+  // Context-Aware Tutor Q&A: supports BOTH text questions (click sentence / selected phrase / typed question)
+  // AND voice interruption questions (16kHz WAV base64 recorded from user's microphone)!
+  async function askTutor({
+    article,
+    anchorSentence,
+    anchorParagraphText,
+    selectedText,
+    questionText,
+    audioWavBase64,
+    mode = "auto", // "auto" | "grammar" | "meaning" | "vocab"
+    recentHistory = [],
+  }) {
+    if (isUsingAntigravity()) {
+      const s = getSettings();
+      return runAntigravityJob({
+        taskType: audioWavBase64 ? "ask_voice" : "ask",
+        model: s.antigravityModel || "flash",
+        article,
+        anchorSentence,
+        anchorParagraphText,
+        selectedText,
+        questionText,
+        audioWavBase64,
+        mode,
+        recentHistory,
+      });
+    }
+    const s = ensureApiKey();
+
+    const fullArticleText = (article.paragraphs || [])
+      .map((p, idx) => `[Paragraph ${idx + 1}] ` + p.sentences.map((st) => st.en).join(" "))
+      .join("\n\n");
+
+    const systemInstruction = `你是一位精通《经济学人》(The Economist) 的资深双语精读与语法外教。
+学习者正在收听并精读下面这篇文章，并在阅读途中随时向你提问（可能是文字提问、划词提问，也可能是麦克风语音打断提问）。
+
+【当前文章信息】
+- 栏目: ${article.section || "The Economist"}
+- 标题: ${article.title}
+- 导语: ${article.subtitle || ""}
+- 全文内容:
+${fullArticleText}
+
+【学习者当前暂停/锚定的位置】
+- 所在段落: ${anchorParagraphText || "(未指定特定段落)"}
+- 当前正在听/点击的句子: ${anchorSentence || "(未指定特定句子)"}
+${selectedText ? `- 学习者划选的局部词句: "${selectedText}"` : ""}
+
+【回答要求】
+请输出严格的 JSON，包含以下字段：
+1. "user_question_transcript": 如果是语音提问，请准确转写用户刚才用中文或英文说了什么问题；如果是文字提问，直接回填用户的文字问题。
+2. "answer_markdown": 面向屏幕阅读的详尽精讲（支持清晰的分点 Markdown）：
+   - 若涉及**语法/长难句**：先提炼【主干结构 (S-V-O)】，再逐层拆解【从句/非谓语/倒装/插入语/修辞双关】，并给出 1-2 个地道仿写例句；
+   - 若涉及**词汇/短语**：给出在本文语境下的精准含义、原始本义 vs 经济学人引申义/隐喻、常见搭配；
+   - 若涉及**内容/经济政治背景**：结合上下文通俗讲清作者的逻辑链条、言外之意或现实背景。
+3. "spoken_reply": 面向语音播报的口语化简明讲解（100~180字左右，亲切自然的中英双语外教口吻，不要包含星号/井号等 Markdown 符号，直接点出最核心的语法关键点或句意，方便直接用 Gemini TTS 念给学习者听）。
+4. "key_takeaway": (可选) 如果本次提问非常适合收入生词本或长难句卡片，提取一个核心词条对象 { "word": "核心词或句型", "meaning_zh": "精炼释义与用法要点", "source_sentence": "对应的原文原句" }；若无需收录可填 null。`;
+
+    const responseSchema = {
+      type: "OBJECT",
+      properties: {
+        user_question_transcript: { type: "STRING" },
+        answer_markdown: { type: "STRING" },
+        spoken_reply: { type: "STRING" },
+        key_takeaway: {
+          type: "OBJECT",
+          nullable: true,
+          properties: {
+            word: { type: "STRING" },
+            meaning_zh: { type: "STRING" },
+            source_sentence: { type: "STRING" },
+          },
+        },
+      },
+      required: ["user_question_transcript", "answer_markdown", "spoken_reply"],
+    };
+
+    const contents = [];
+
+    // Include up to last 6 turns of Q&A history for multi-turn follow-up questions
+    const trimmedHistory = recentHistory.slice(-6);
+    for (const turn of trimmedHistory) {
+      contents.push({
+        role: turn.role === "assistant" ? "model" : "user",
+        parts: [{ text: turn.text }],
+      });
+    }
+
+    const userParts = [];
+    if (audioWavBase64) {
+      userParts.push({
+        inlineData: {
+          mimeType: "audio/wav",
+          data: audioWavBase64,
+        },
+      });
+      userParts.push({
+        text: `学习者刚刚按下了「语音打断提问」并录制了上面这段语音。请先识别学习者问了什么（填入 user_question_transcript），然后结合当前锚定句子 "${anchorSentence || ""}" 给出详尽文字解析与口语化语音答复。`,
+      });
+    } else {
+      let directive = questionText || "请详细解析这句话的语法结构、核心词汇和句意。";
+      if (mode === "grammar" && !questionText) {
+        directive = `请重点拆解${selectedText ? `划选部分 "${selectedText}" 在句中的语法功能，以及` : ""}当前句子的语法主干、从句/非谓语结构与修辞亮点。`;
+      } else if (mode === "meaning" && !questionText) {
+        directive = `请结合上下文解释这句话的深层含义、背景逻辑以及作者的态度。`;
+      } else if (mode === "vocab" && !questionText) {
+        directive = `请精讲 "${selectedText || anchorSentence}" 中的核心地道词汇、熟词僻义与经济学人常见搭配，并给仿写例句。`;
+      }
+      userParts.push({ text: directive });
+    }
+
+    contents.push({ role: "user", parts: userParts });
+
+    const data = await callGenerateContent(s.qaModel, {
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents,
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema,
+        temperature: 0.25,
+        maxOutputTokens: 8192,
+      },
+    });
+
+    return JSON.parse(extractTextFromResponse(data));
+  }
+
+  return {
+    getSettings,
+    saveSettings,
+    checkAntigravityStatus,
+    isUsingAntigravity,
+    testConnection,
+    scanTableOfContents,
+    scanTocViaAntigravity,
+    parseEconomistPages,
+    parsePdfViaAntigravity,
+    parseRawTextArticle,
+    synthesizeSpeech,
+    askTutor,
+  };
+})();

@@ -1,0 +1,872 @@
+﻿param(
+    [int]$Port = 8765,
+    [switch]$OpenBrowser
+)
+
+$ErrorActionPreference = "Stop"
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.Speech
+Add-Type -AssemblyName System.Web.Extensions
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapEncoder, Windows.Graphics, ContentType = WindowsRuntime]
+$null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime]
+$null = [Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType = WindowsRuntime]
+$null = [System.IO.WindowsRuntimeStreamExtensions]
+$WinRtMethods = [System.WindowsRuntimeSystemExtensions].GetMethods()
+$AsTaskGeneric = ($WinRtMethods | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+$AsTaskAction  = ($WinRtMethods | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
+
+$JsonSerializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$JsonSerializer.MaxJsonLength = 67108864
+
+$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$PublicDir = Join-Path $RootDir "public"
+$PdfsDir = Join-Path $RootDir "pdfs"
+$DataDir = Join-Path $RootDir "data"
+$ArticlesDir = Join-Path $DataDir "articles"
+$AudioDir = Join-Path $DataDir "audio"
+$TmpJobsDir = Join-Path $DataDir "tmp_jobs"
+$VocabFile = Join-Path $DataDir "vocab.json"
+$AntigravityJobs = @{}
+
+foreach ($dir in @($PublicDir, $PdfsDir, $DataDir, $ArticlesDir, $AudioDir, $TmpJobsDir)) {
+    if (-not (Test-Path $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+}
+
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+if (-not (Test-Path $VocabFile)) {
+    [System.IO.File]::WriteAllText($VocabFile, "[]", $Utf8NoBom)
+}
+
+function Get-SafeId([string]$raw) {
+    return ($raw -replace '[^a-zA-Z0-9_\-\.]', '_')
+}
+
+function Await-WinRt($WinRtTask, $ResultType) {
+    $t = $AsTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
+    $t.Wait(-1) | Out-Null
+    return $t.Result
+}
+
+function Await-WinRtAction($WinRtAction) {
+    $t = $AsTaskAction.Invoke($null, @($WinRtAction))
+    $t.Wait(-1) | Out-Null
+}
+
+function Render-PdfPagesToJpegs([string]$PdfPath, [int[]]$Pages, [string]$OutDir) {
+    if (-not (Test-Path $OutDir)) {
+        New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+    }
+    $renderedPaths = New-Object System.Collections.Generic.List[string]
+    $file = Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($PdfPath)) ([Windows.Storage.StorageFile])
+    $pdf = Await-WinRt ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+    $totalPages = [int]$pdf.PageCount
+
+    $targetPages = @()
+    if (-not $Pages -or $Pages.Count -eq 0) {
+        if ($totalPages -le 1) {
+            $targetPages = @(1)
+        } else {
+            for ($p = 2; $p -le [Math]::Min(5, $totalPages); $p++) { $targetPages += $p }
+        }
+    } else {
+        foreach ($p in $Pages) {
+            $pi = [int]$p
+            if ($pi -ge 1 -and $pi -le $totalPages) { $targetPages += $pi }
+        }
+    }
+    if ($targetPages.Count -eq 0 -and $totalPages -ge 1) {
+        $targetPages = @(1)
+    }
+
+    foreach ($pNum in $targetPages) {
+        $page = $pdf.GetPage([uint32]($pNum - 1))
+        $memStream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+        try {
+            $opts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+            $opts.DestinationWidth = [uint32]1450
+            $opts.BitmapEncoderId = [Windows.Graphics.Imaging.BitmapEncoder]::JpegEncoderId
+            Await-WinRtAction ($page.RenderToStreamAsync($memStream, $opts))
+            $memStream.Seek(0)
+            $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($memStream)
+            $outPath = Join-Path $OutDir ("page_{0:D2}.jpg" -f $pNum)
+            $fs = [System.IO.File]::Create($outPath)
+            try {
+                $netStream.CopyTo($fs)
+            } finally {
+                $fs.Close()
+                $netStream.Close()
+            }
+            $renderedPaths.Add($outPath)
+        } finally {
+            $memStream.Dispose()
+            $page.Dispose()
+        }
+    }
+    return $renderedPaths.ToArray()
+}
+
+function Test-AntigravityAvailable {
+    return (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_LS_ADDRESS)) -and (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_CSRF_TOKEN))
+}
+
+function Invoke-AntigravityService([string]$MethodName, [string]$JsonBody) {
+    $url = "http://$($env:ANTIGRAVITY_LS_ADDRESS)/product.v1.ConversationService/$MethodName"
+    $webReq = [System.Net.HttpWebRequest]::Create($url)
+    $webReq.Method = "POST"
+    $webReq.Timeout = 30000
+    $webReq.ReadWriteTimeout = 30000
+    $webReq.ContentType = "application/json"
+    $webReq.Headers.Add("Connect-Protocol-Version", "1")
+    $webReq.Headers.Add("x-antigravity-csrf-token", $env:ANTIGRAVITY_CSRF_TOKEN)
+    $bodyBytes = $Utf8NoBom.GetBytes($JsonBody)
+    $webReq.ContentLength = $bodyBytes.Length
+    $reqStream = $webReq.GetRequestStream()
+    $reqStream.Write($bodyBytes, 0, $bodyBytes.Length)
+    $reqStream.Close()
+
+    try {
+        $webRes = [System.Net.HttpWebResponse]$webReq.GetResponse()
+        $ms = New-Object System.IO.MemoryStream
+        $webRes.GetResponseStream().CopyTo($ms)
+        $resText = $Utf8NoBom.GetString($ms.ToArray())
+        $ms.Dispose()
+        $webRes.Close()
+        if ([string]::IsNullOrWhiteSpace($resText)) { return @{} }
+        return $JsonSerializer.DeserializeObject($resText)
+    } catch [System.Net.WebException] {
+        $detail = $_.Exception.Message
+        if ($_.Exception.Response) {
+            $errRes = [System.Net.HttpWebResponse]$_.Exception.Response
+            $ms = New-Object System.IO.MemoryStream
+            $errRes.GetResponseStream().CopyTo($ms)
+            $errBody = $Utf8NoBom.GetString($ms.ToArray())
+            $ms.Dispose()
+            $errRes.Close()
+            if (-not [string]::IsNullOrWhiteSpace($errBody)) {
+                $detail = $errBody
+            }
+        }
+        throw "Antigravity ConversationService.$MethodName failed: $detail"
+    }
+}
+
+function Read-LinesShared([string]$FilePath) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $fs = New-Object System.IO.FileStream($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $sr = New-Object System.IO.StreamReader($fs, $Utf8NoBom)
+    try {
+        while (-not $sr.EndOfStream) {
+            $lines.Add($sr.ReadLine())
+        }
+    } finally {
+        $sr.Close()
+        $fs.Close()
+    }
+    return $lines
+}
+
+function Get-AntigravityReplyText([string]$ConvId) {
+    $brainRoot = Join-Path (Join-Path (Join-Path $env:USERPROFILE ".gemini") "antigravity") "brain"
+    $logsDir = Join-Path (Join-Path (Join-Path $brainRoot $ConvId) ".system_generated") "logs"
+    $fullPath = Join-Path $logsDir "transcript_full.jsonl"
+    $compactPath = Join-Path $logsDir "transcript.jsonl"
+    $targetPath = if (Test-Path $fullPath) { $fullPath } elseif (Test-Path $compactPath) { $compactPath } else { $null }
+    if (-not $targetPath) { return "" }
+
+    try {
+        $lines = Read-LinesShared $targetPath
+        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+            $line = $lines[$i]
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            try {
+                $obj = $JsonSerializer.DeserializeObject($line)
+                if ($obj -and $obj.ContainsKey("type") -and [string]$obj["type"] -eq "PLANNER_RESPONSE") {
+                    if ($obj.ContainsKey("content") -and -not [string]::IsNullOrWhiteSpace([string]$obj["content"])) {
+                        return [string]$obj["content"]
+                    }
+                }
+            } catch {}
+        }
+    } catch {}
+    return ""
+}
+
+function Extract-JsonPayload([string]$RawText) {
+    if ([string]::IsNullOrWhiteSpace($RawText)) { return $null }
+    $t = $RawText.Trim()
+    if ($t -match '(?s)```(?:json)?\s*(\{.*\})\s*```') {
+        $t = $Matches[1].Trim()
+    }
+    $firstBrace = $t.IndexOf('{')
+    $lastBrace = $t.LastIndexOf('}')
+    if ($firstBrace -lt 0 -or $lastBrace -le $firstBrace) { return $null }
+    $candidate = $t.Substring($firstBrace, ($lastBrace - $firstBrace + 1))
+    try {
+        $parsed = $JsonSerializer.DeserializeObject($candidate)
+        if ($parsed -is [System.Collections.IDictionary]) {
+            return $candidate
+        }
+    } catch {}
+    return $null
+}
+
+function Get-DictValue($Dict, [string]$Key, $Default = "") {
+    if ($Dict -and $Dict.ContainsKey($Key) -and $null -ne $Dict[$Key]) {
+        return $Dict[$Key]
+    }
+    return $Default
+}
+
+function Read-RequestBytes($Request) {
+    $ms = New-Object System.IO.MemoryStream
+    $Request.InputStream.CopyTo($ms)
+    $bytes = $ms.ToArray()
+    $ms.Dispose()
+    return $bytes
+}
+
+function Send-Bytes($Response, [byte[]]$Bytes, [string]$ContentType, [int]$StatusCode = 200) {
+    $Response.StatusCode = $StatusCode
+    $Response.ContentType = $ContentType
+    $Response.Headers["Cache-Control"] = "no-cache"
+    $Response.ContentLength64 = $Bytes.Length
+    if ($Bytes.Length -gt 0) {
+        $Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
+    }
+    $Response.OutputStream.Close()
+}
+
+function Send-Json($Response, [string]$JsonText, [int]$StatusCode = 200) {
+    $bytes = $Utf8NoBom.GetBytes($JsonText)
+    Send-Bytes -Response $Response -Bytes $bytes -ContentType "application/json; charset=utf-8" -StatusCode $StatusCode
+}
+
+function Get-MimeType([string]$FilePath) {
+    $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
+    switch ($ext) {
+        ".html" { return "text/html; charset=utf-8" }
+        ".css"  { return "text/css; charset=utf-8" }
+        ".js"   { return "application/javascript; charset=utf-8" }
+        ".mjs"  { return "application/javascript; charset=utf-8" }
+        ".json" { return "application/json; charset=utf-8" }
+        ".svg"  { return "image/svg+xml" }
+        ".png"  { return "image/png" }
+        ".jpg"  { return "image/jpeg" }
+        ".jpeg" { return "image/jpeg" }
+        ".ico"  { return "image/x-icon" }
+        ".wav"  { return "audio/wav" }
+        ".mp3"  { return "audio/mpeg" }
+        ".pdf"  { return "application/pdf" }
+        ".woff2"{ return "font/woff2" }
+        default { return "application/octet-stream" }
+    }
+}
+
+$Prefix = "http://localhost:$Port/"
+$Listener = New-Object System.Net.HttpListener
+$Listener.Prefixes.Add($Prefix)
+$Listener.Start()
+
+Write-Host "======================================================" -ForegroundColor Cyan
+Write-Host "  Economist Gemini Reader & Tutor started!" -ForegroundColor Green
+Write-Host "  URL:      $Prefix" -ForegroundColor Yellow
+Write-Host "  Data Dir: $DataDir" -ForegroundColor Gray
+Write-Host "  Press Ctrl+C to stop the server." -ForegroundColor Gray
+Write-Host "======================================================" -ForegroundColor Cyan
+
+if ($OpenBrowser) {
+    Start-Process $Prefix
+}
+
+try {
+    while ($Listener.IsListening) {
+        $Context = $Listener.GetContext()
+        $Req = $Context.Request
+        $Res = $Context.Response
+        $Method = $Req.HttpMethod.ToUpperInvariant()
+        $Path = $Req.Url.AbsolutePath
+
+        try {
+            if ($Path -eq "/api/open-browser" -and $Method -eq "POST") {
+                Start-Process $Prefix
+                Send-Json $Res '{"ok":true}'
+                continue
+            }
+
+            if ($Path -eq "/api/health" -and $Method -eq "GET") {
+                $escapedDir = $DataDir.Replace('\', '\\')
+                Send-Json $Res "{`"ok`":true,`"port`":$Port,`"dataDir`":`"$escapedDir`"}"
+                continue
+            }
+
+            if ($Path -eq "/api/articles" -and $Method -eq "GET") {
+                $files = Get-ChildItem -Path $ArticlesDir -Filter "*.json" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+                $items = New-Object System.Collections.Generic.List[string]
+                foreach ($f in $files) {
+                    $txt = [System.IO.File]::ReadAllText($f.FullName, $Utf8NoBom).Trim()
+                    if ($txt.StartsWith("{")) {
+                        $items.Add($txt)
+                    }
+                }
+                $joined = "[" + ($items -join ",") + "]"
+                Send-Json $Res $joined
+                continue
+            }
+
+            if ($Path -match "^/api/articles/([^/]+)$") {
+                $id = Get-SafeId ([System.Uri]::UnescapeDataString($Matches[1]))
+                $filePath = Join-Path $ArticlesDir "$id.json"
+
+                if ($Method -eq "GET") {
+                    if (Test-Path $filePath) {
+                        $txt = [System.IO.File]::ReadAllText($filePath, $Utf8NoBom)
+                        Send-Json $Res $txt
+                    } else {
+                        Send-Json $Res '{"error":"Article not found"}' 404
+                    }
+                    continue
+                }
+
+                if ($Method -eq "POST" -or $Method -eq "PUT") {
+                    $bodyBytes = Read-RequestBytes $Req
+                    $bodyText = $Utf8NoBom.GetString($bodyBytes).Trim()
+                    if (-not $bodyText.StartsWith("{")) {
+                        Send-Json $Res '{"error":"Invalid JSON object"}' 400
+                        continue
+                    }
+                    [System.IO.File]::WriteAllText($filePath, $bodyText, $Utf8NoBom)
+                    Send-Json $Res '{"ok":true}'
+                    continue
+                }
+
+                if ($Method -eq "DELETE") {
+                    if (Test-Path $filePath) {
+                        Remove-Item -Force $filePath
+                    }
+                    Get-ChildItem -Path $AudioDir -Filter "${id}_*.wav" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                    Send-Json $Res '{"ok":true}'
+                    continue
+                }
+            }
+
+            if ($Path -match "^/api/audio/([^/]+)$") {
+                $key = Get-SafeId ([System.Uri]::UnescapeDataString($Matches[1]))
+                if (-not $key.EndsWith(".wav")) {
+                    $key = "$key.wav"
+                }
+                $audioPath = Join-Path $AudioDir $key
+
+                if ($Method -eq "GET") {
+                    if (Test-Path $audioPath) {
+                        $wavBytes = [System.IO.File]::ReadAllBytes($audioPath)
+                        Send-Bytes -Response $Res -Bytes $wavBytes -ContentType "audio/wav" -StatusCode 200
+                    } else {
+                        Send-Json $Res '{"cached":false}' 404
+                    }
+                    continue
+                }
+
+                if ($Method -eq "POST" -or $Method -eq "PUT") {
+                    $wavBytes = Read-RequestBytes $Req
+                    if ($wavBytes.Length -lt 44) {
+                        Send-Json $Res '{"error":"Audio payload too short"}' 400
+                        continue
+                    }
+                    [System.IO.File]::WriteAllBytes($audioPath, $wavBytes)
+                    Send-Json $Res '{"ok":true}'
+                    continue
+                }
+            }
+
+            if ($Path -eq "/api/pdfs" -and $Method -eq "GET") {
+                $pdfFiles = Get-ChildItem -Path $PdfsDir -Filter "*.pdf" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+                $pdfItems = New-Object System.Collections.Generic.List[string]
+                foreach ($pf in $pdfFiles) {
+                    $safeName = ($pf.Name -replace '\\', '\\\\' -replace '"', '\"')
+                    $sizeMb = [Math]::Round($pf.Length / 1MB, 2)
+                    $pdfItems.Add("{`"name`":`"$safeName`",`"sizeMB`":`"$sizeMb`"}")
+                }
+                Send-Json $Res ("[" + ($pdfItems -join ",") + "]")
+                continue
+            }
+
+            if ($Path -match "^/api/pdfs/(.+)$" -and $Method -eq "GET") {
+                $rawName = [System.Uri]::UnescapeDataString($Matches[1])
+                $pdfsFull = [System.IO.Path]::GetFullPath($PdfsDir)
+                $pdfCandidate = [System.IO.Path]::GetFullPath((Join-Path $PdfsDir $rawName))
+                if (-not $pdfCandidate.StartsWith($pdfsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    Send-Json $Res '{"error":"Forbidden"}' 403
+                    continue
+                }
+                if (Test-Path $pdfCandidate -PathType Leaf) {
+                    $pdfBytes = [System.IO.File]::ReadAllBytes($pdfCandidate)
+                    Send-Bytes -Response $Res -Bytes $pdfBytes -ContentType "application/pdf" -StatusCode 200
+                } else {
+                    Send-Json $Res '{"error":"PDF not found"}' 404
+                }
+                continue
+            }
+
+            if ($Path -eq "/api/antigravity/status" -and $Method -eq "GET") {
+                $avail = if (Test-AntigravityAvailable) { "true" } else { "false" }
+                Send-Json $Res "{`"available`":$avail}"
+                continue
+            }
+
+            if ($Path -eq "/api/antigravity/start" -and $Method -eq "POST") {
+                if (-not (Test-AntigravityAvailable)) {
+                    Send-Json $Res '{"ok":false,"error":"Antigravity 服务当前不可用，请确认从 Antigravity 内启动本服务"}' 503
+                    continue
+                }
+                $bodyBytes = Read-RequestBytes $Req
+                $bodyText = $Utf8NoBom.GetString($bodyBytes)
+                $jobReq = $JsonSerializer.DeserializeObject($bodyText)
+                $taskType = [string](Get-DictValue $jobReq "taskType" "ask")
+                $agModel = ([string](Get-DictValue $jobReq "model" "flash")).Trim()
+                if ([string]::IsNullOrWhiteSpace($agModel) -or $agModel.Length -gt 80 -or ($agModel -notmatch '^[a-zA-Z0-9_\-\.\(\) ]+$')) {
+                    $agModel = "flash"
+                }
+
+                $jobUid = [Guid]::NewGuid().ToString("N").Substring(0, 12)
+                $tempDir = $null
+                $questionText = [string](Get-DictValue $jobReq "questionText" "")
+                $convTitle = "Economist Reader · $taskType"
+                $guardrail = "CRITICAL: Do NOT call write_file, edit_file, run_command, exit_plan_mode, ask_question, or update_steps. Reply directly with ONLY a valid JSON object matching the schema below (no extra commentary)."
+                $promptText = ""
+
+                if ($taskType -eq "ask" -or $taskType -eq "ask_voice") {
+                    $article = Get-DictValue $jobReq "article" @{}
+                    $artTitle = [string](Get-DictValue $article "title" "")
+                    $artSection = [string](Get-DictValue $article "section" "The Economist")
+                    $artSubtitle = [string](Get-DictValue $article "subtitle" "")
+                    $paras = Get-DictValue $article "paragraphs" @()
+                    $fullTextBuilder = New-Object System.Text.StringBuilder
+                    $pIndex = 1
+                    foreach ($p in $paras) {
+                        $sArr = Get-DictValue $p "sentences" @()
+                        $sTexts = @()
+                        foreach ($st in $sArr) {
+                            $sTexts += [string](Get-DictValue $st "en" "")
+                        }
+                        [void]$fullTextBuilder.AppendLine("[Paragraph $pIndex] " + ($sTexts -join " "))
+                        $pIndex++
+                    }
+                    $anchorParagraph = [string](Get-DictValue $jobReq "anchorParagraphText" "")
+                    $anchorSentence = [string](Get-DictValue $jobReq "anchorSentence" "")
+                    $selectedText = [string](Get-DictValue $jobReq "selectedText" "")
+                    $mode = [string](Get-DictValue $jobReq "mode" "auto")
+                    $recentHistory = Get-DictValue $jobReq "recentHistory" @()
+
+                    $histLines = New-Object System.Collections.Generic.List[string]
+                    $hList = @($recentHistory)
+                    $startIdx = [Math]::Max(0, $hList.Count - 6)
+                    for ($hi = $startIdx; $hi -lt $hList.Count; $hi++) {
+                        $hRole = [string](Get-DictValue $hList[$hi] "role" "user")
+                        $hText = [string](Get-DictValue $hList[$hi] "text" "")
+                        if ($hText.Length -gt 600) { $hText = $hText.Substring(0, 600) + "..." }
+                        $histLines.Add("${hRole}: $hText")
+                    }
+                    $histBlock = if ($histLines.Count -gt 0) { ($histLines -join "`n") } else { "(none)" }
+
+                    $toolRule = "$guardrail Do NOT call any tools at all."
+                    $taskBlock = ""
+                    if ($taskType -eq "ask_voice") {
+                        $b64Audio = [string](Get-DictValue $jobReq "audioWavBase64" "")
+                        if ([string]::IsNullOrWhiteSpace($b64Audio)) {
+                            Send-Json $Res '{"ok":false,"error":"Missing audioWavBase64 for ask_voice"}' 400
+                            continue
+                        }
+                        $tempDir = Join-Path $TmpJobsDir $jobUid
+                        New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+                        $wavPath = Join-Path $tempDir "question.wav"
+                        $wavBytes = [Convert]::FromBase64String($b64Audio)
+                        [System.IO.File]::WriteAllBytes($wavPath, $wavBytes)
+                        $toolRule = "$guardrail Call ONLY read_file on this exact audio file path: $wavPath"
+                        $taskBlock = "The learner recorded a spoken question (in Chinese or English) in the WAV file at: $wavPath`nFirst transcribe their exact spoken question into ""user_question_transcript"", then answer it thoroughly in context of the anchored sentence."
+                        $convTitle = "Economist Voice QA · $artTitle"
+                    } else {
+                        $directive = $questionText
+                        if ([string]::IsNullOrWhiteSpace($directive)) {
+                            if ($mode -eq "grammar") {
+                                $selPart = if ($selectedText) { " focusing on `"$selectedText`" and" } else { "" }
+                                $directive = "请重点拆解${selPart}当前句子的语法主干、从句/非谓语结构与修辞亮点。"
+                            } elseif ($mode -eq "meaning") {
+                                $directive = "请结合上下文解释这句话的深层含义、背景逻辑以及作者的态度。"
+                            } elseif ($mode -eq "vocab") {
+                                $targetV = if ($selectedText) { $selectedText } else { $anchorSentence }
+                                $directive = "请精讲 `"$targetV`" 中的核心地道词汇、熟词僻义与经济学人常见搭配，并给仿写例句。"
+                            } else {
+                                $directive = "请详细解析这句话的语法结构、核心词汇和句意。"
+                            }
+                        }
+                        $questionText = $directive
+                        $taskBlock = "Learner's question: $directive"
+                        $convTitle = "Economist QA · $artTitle"
+                    }
+
+                    $selLine = if ($selectedText) { "`n- Selected phrase: `"$selectedText`"" } else { "" }
+                    $promptText = @"
+$toolRule
+
+你是一位精通《经济学人》(The Economist) 的资深双语精读与语法外教。
+
+【当前文章】
+- Section: $artSection
+- Title: $artTitle
+- Subtitle: $artSubtitle
+- Full text:
+$($fullTextBuilder.ToString().Trim())
+
+【当前锚定位置】
+- Paragraph: $anchorParagraph
+- Anchored sentence: $anchorSentence$selLine
+
+【最近对话上下文】
+$histBlock
+
+【任务】
+$taskBlock
+
+【输出 JSON Schema】
+{
+  "user_question_transcript": "string (语音提问填写转写文本；文字提问原样回填)",
+  "answer_markdown": "string (详尽的 Markdown 精讲：语法先提炼主干 S-V-O 再逐层拆解从句/非谓语/倒装/双关并给1-2个仿写例句；词汇讲本义 vs 经济学人引申义与搭配；内容讲清逻辑链与现实背景)",
+  "spoken_reply": "string (100~180字的口语化中英双语解答，不含任何星号/井号等 Markdown 符号，适合直接朗读)",
+  "key_takeaway": { "word": "string", "meaning_zh": "string", "source_sentence": "string" } // 可选，若不适合收录则填 null
+}
+"@
+                } elseif ($taskType -eq "parse_text") {
+                    $rawText = [string](Get-DictValue $jobReq "rawText" "")
+                    $customTitle = [string](Get-DictValue $jobReq "customTitle" "")
+                    $titleHint = if ($customTitle) { "Title hint: $customTitle`n" } else { "" }
+                    $convTitle = "Economist Parse Text"
+                    $promptText = @"
+$guardrail Do NOT call any tools at all.
+
+Structure the following English article verbatim into paragraphs and individual sentences, adding accurate Chinese sentence translations ("zh"), a concise Chinese summary ("summary_zh"), and 5-8 key vocabulary/expression notes ("vocabulary"). Do NOT alter, summarize, or omit any English sentence.
+${titleHint}
+Article text:
+$rawText
+
+Output JSON Schema:
+{
+  "section": "string",
+  "title": "string",
+  "subtitle": "string",
+  "summary_zh": "string",
+  "paragraphs": [ { "sentences": [ { "en": "string", "zh": "string" } ] } ],
+  "vocabulary": [ { "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" } ]
+}
+"@
+                } elseif ($taskType -eq "parse_pdf" -or $taskType -eq "scan_toc") {
+                    $pdfName = [string](Get-DictValue $jobReq "pdfName" "")
+                    $pdfBase64 = [string](Get-DictValue $jobReq "pdfBase64" "")
+                    $tempDir = Join-Path $TmpJobsDir $jobUid
+                    New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+
+                    $pdfPath = $null
+                    if (-not [string]::IsNullOrWhiteSpace($pdfName)) {
+                        $pdfsFull = [System.IO.Path]::GetFullPath($PdfsDir)
+                        $cand = [System.IO.Path]::GetFullPath((Join-Path $PdfsDir $pdfName))
+                        if (-not $cand.StartsWith($pdfsFull, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path $cand -PathType Leaf)) {
+                            Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+                            Send-Json $Res '{"ok":false,"error":"PDF file not found in C:\\workspace\\pdfs"}' 404
+                            continue
+                        }
+                        $pdfPath = $cand
+                    } elseif (-not [string]::IsNullOrWhiteSpace($pdfBase64)) {
+                        $pdfPath = Join-Path $tempDir "input.pdf"
+                        [System.IO.File]::WriteAllBytes($pdfPath, [Convert]::FromBase64String($pdfBase64))
+                    } else {
+                        Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+                        Send-Json $Res '{"ok":false,"error":"Missing pdfName or pdfBase64"}' 400
+                        continue
+                    }
+
+                    [int[]]$pageNums = @()
+                    if ($taskType -eq "parse_pdf") {
+                        $rawPages = Get-DictValue $jobReq "pages" @()
+                        foreach ($p in $rawPages) { $pageNums += [int]$p }
+                    }
+                    $imgPaths = Render-PdfPagesToJpegs -PdfPath $pdfPath -Pages $pageNums -OutDir $tempDir
+                    $pathListText = ($imgPaths | ForEach-Object { "- $_" }) -join "`n"
+
+                    if ($taskType -eq "scan_toc") {
+                        $convTitle = "Economist Scan TOC"
+                        $promptText = @"
+$guardrail Call ONLY read_file on these exact JPEG image paths:
+$pathListText
+
+Inspect these pages from The Economist magazine (Table of Contents / Contents pages) and extract all listed articles with section, title, and printed page number.
+
+Output JSON Schema:
+{
+  "issue_date_or_title": "string",
+  "items": [ { "section": "string", "title": "string", "printed_page": "string" } ]
+}
+"@
+                    } else {
+                        $pageRangeLabel = [string](Get-DictValue $jobReq "pageRangeLabel" "")
+                        $convTitle = "Economist Parse PDF ($pageRangeLabel)"
+                        $promptText = @"
+$guardrail Call ONLY read_file on these exact JPEG image paths:
+$pathListText
+
+You are an expert editorial typesetter and English reading tutor specializing in The Economist magazine.
+Inspect these rendered PDF page images ($pageRangeLabel) and extract ALL editorial articles in exact reading order:
+1. Reconstruct 2-column / 3-column layouts faithfully without scrambling columns or breaking hyphenated words across line wraps.
+2. EXCLUDE advertisements, running headers/footers, page numbers, subscription promos, and isolated chart axis numbers.
+3. Preserve every sentence of the article body VERBATIM in English ("en"). Do NOT summarize or skip body paragraphs.
+4. Provide fluent, accurate Chinese sentence translations ("zh"), a concise 2-3 sentence Chinese summary ("summary_zh"), and 4-8 high-value "vocabulary" items (idioms, puns, allusions, collocations, or inversion structures).
+
+Output JSON Schema:
+{
+  "articles": [
+    {
+      "section": "string",
+      "title": "string",
+      "subtitle": "string",
+      "summary_zh": "string",
+      "paragraphs": [ { "sentences": [ { "en": "string", "zh": "string" } ] } ],
+      "vocabulary": [ { "word": "string", "phonetic": "string", "meaning_zh": "string", "economist_usage": "string" } ]
+    }
+  ]
+}
+"@
+                    }
+                } else {
+                    Send-Json $Res '{"ok":false,"error":"Unsupported taskType"}' 400
+                    continue
+                }
+
+                $createPayload = @{
+                    title = $convTitle
+                    model = $agModel
+                    tags = @("economist-reader")
+                    prompt = @(@{ text = $promptText })
+                }
+                if (-not [string]::IsNullOrEmpty($env:ANTIGRAVITY_PROJECT_ID)) {
+                    $createPayload["projectId"] = $env:ANTIGRAVITY_PROJECT_ID
+                }
+                $createBody = $createPayload | ConvertTo-Json -Depth 6 -Compress
+                $createRes = Invoke-AntigravityService -MethodName "CreateConversation" -JsonBody $createBody
+                $convObj = Get-DictValue $createRes "conversation" $createRes
+                $convId = [string](Get-DictValue $convObj "id" "")
+                if ([string]::IsNullOrWhiteSpace($convId)) {
+                    if ($tempDir -and (Test-Path $tempDir)) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
+                    Send-Json $Res '{"ok":false,"error":"CreateConversation did not return an id"}' 500
+                    continue
+                }
+
+                $AntigravityJobs[$convId] = @{
+                    taskType = $taskType
+                    tempDir = $tempDir
+                    startedAt = [DateTime]::UtcNow
+                    sawRunning = $false
+                    questionText = $questionText
+                }
+                Send-Json $Res ("{`"ok`":true,`"jobId`":`"$convId`"}")
+                continue
+            }
+
+            if ($Path -match "^/api/antigravity/poll/([^/]+)$" -and $Method -eq "GET") {
+                $jobId = [System.Uri]::UnescapeDataString($Matches[1])
+                $job = if ($AntigravityJobs.ContainsKey($jobId)) { $AntigravityJobs[$jobId] } else { @{ taskType = "ask"; tempDir = $null; startedAt = [DateTime]::UtcNow; sawRunning = $false; questionText = "" } }
+
+                $getBody = (@{ conversationId = $jobId } | ConvertTo-Json -Compress)
+                $convRes = Invoke-AntigravityService -MethodName "GetConversation" -JsonBody $getBody
+                $convObj = Get-DictValue $convRes "conversation" $convRes
+                $stateObj = Get-DictValue $convObj "state" @{}
+                $runState = [string](Get-DictValue $stateObj "runState" "RUN_STATE_IDLE")
+                if ($runState -eq "RUN_STATE_RUNNING") {
+                    $job.sawRunning = $true
+                }
+
+                $reply = Get-AntigravityReplyText $jobId
+                $elapsedSec = ([DateTime]::UtcNow - $job.startedAt).TotalSeconds
+                $isDone = ($runState -eq "RUN_STATE_IDLE") -and (
+                    (-not [string]::IsNullOrWhiteSpace($reply)) -or
+                    ($job.sawRunning -and $elapsedSec -gt 2) -or
+                    ($elapsedSec -gt 25)
+                )
+
+                if (-not $isDone) {
+                    Send-Json $Res ("{`"done`":false,`"state`":`"$runState`"}")
+                    continue
+                }
+
+                # Best-effort archive so temporary tutor conversations don't clutter the sidebar
+                try {
+                    $archBody = (@{ conversationId = $jobId; annotations = @{ archived = $true } } | ConvertTo-Json -Depth 4 -Compress)
+                    $null = Invoke-AntigravityService -MethodName "UpdateConversation" -JsonBody $archBody
+                } catch {}
+
+                if ($job.tempDir -and (Test-Path $job.tempDir)) {
+                    Remove-Item -Recurse -Force $job.tempDir -ErrorAction SilentlyContinue
+                }
+                if ($AntigravityJobs.ContainsKey($jobId)) {
+                    $AntigravityJobs.Remove($jobId)
+                }
+
+                $cleanJson = Extract-JsonPayload $reply
+                if ($cleanJson) {
+                    Send-Json $Res ("{`"done`":true,`"ok`":true,`"result`":$cleanJson}")
+                } elseif (($job.taskType -eq "ask" -or $job.taskType -eq "ask_voice") -and -not [string]::IsNullOrWhiteSpace($reply)) {
+                    $plainSpoken = ($reply -replace '[#*`>\-_~]', '' -replace '\s+', ' ').Trim()
+                    if ($plainSpoken.Length -gt 180) { $plainSpoken = $plainSpoken.Substring(0, 180) }
+                    $wrapped = (@{
+                        user_question_transcript = if ($job.questionText) { $job.questionText } else { "（提问）" }
+                        answer_markdown = $reply
+                        spoken_reply = $plainSpoken
+                        key_takeaway = $null
+                    } | ConvertTo-Json -Depth 4 -Compress)
+                    Send-Json $Res ("{`"done`":true,`"ok`":true,`"result`":$wrapped}")
+                } else {
+                    Send-Json $Res '{"done":true,"ok":false,"error":"Antigravity 未返回有效解析结果"}'
+                }
+                continue
+            }
+
+            if ($Path -eq "/api/gemini-proxy" -and $Method -eq "POST") {
+                $bodyBytes = Read-RequestBytes $Req
+                $bodyText = $Utf8NoBom.GetString($bodyBytes)
+                $proxyObj = $JsonSerializer.DeserializeObject($bodyText)
+                $targetUrl = [string]$proxyObj["url"]
+                $upMethod = if ($proxyObj.ContainsKey("method") -and $proxyObj["method"]) { ([string]$proxyObj["method"]).ToUpperInvariant() } else { "POST" }
+                $upBody = if ($proxyObj.ContainsKey("body")) { [string]$proxyObj["body"] } else { "" }
+
+                $uriObj = [System.Uri]$targetUrl
+                if ($uriObj.Scheme -ne "https") {
+                    Send-Json $Res '{"error":{"message":"Proxy only allows HTTPS Gemini endpoints"}}' 400
+                    continue
+                }
+
+                $webReq = [System.Net.HttpWebRequest]::Create($uriObj)
+                $webReq.Method = $upMethod
+                $webReq.Timeout = 120000
+                $webReq.ReadWriteTimeout = 120000
+                if ($upMethod -eq "POST" -or $upMethod -eq "PUT") {
+                    $webReq.ContentType = "application/json; charset=utf-8"
+                    $upBytes = $Utf8NoBom.GetBytes($upBody)
+                    $webReq.ContentLength = $upBytes.Length
+                    $reqStream = $webReq.GetRequestStream()
+                    $reqStream.Write($upBytes, 0, $upBytes.Length)
+                    $reqStream.Close()
+                }
+
+                try {
+                    $webRes = [System.Net.HttpWebResponse]$webReq.GetResponse()
+                    $resMs = New-Object System.IO.MemoryStream
+                    $webRes.GetResponseStream().CopyTo($resMs)
+                    $resBytes = $resMs.ToArray()
+                    $statusCode = [int]$webRes.StatusCode
+                    $resMs.Dispose()
+                    $webRes.Close()
+                    Send-Bytes -Response $Res -Bytes $resBytes -ContentType "application/json; charset=utf-8" -StatusCode $statusCode
+                } catch [System.Net.WebException] {
+                    if ($_.Exception.Response) {
+                        $errRes = [System.Net.HttpWebResponse]$_.Exception.Response
+                        $errMs = New-Object System.IO.MemoryStream
+                        $errRes.GetResponseStream().CopyTo($errMs)
+                        $errBytes = $errMs.ToArray()
+                        $errCode = [int]$errRes.StatusCode
+                        $errMs.Dispose()
+                        $errRes.Close()
+                        Send-Bytes -Response $Res -Bytes $errBytes -ContentType "application/json; charset=utf-8" -StatusCode $errCode
+                    } else {
+                        $netErr = ($_.Exception.Message -replace '"', '\"' -replace "`r|`n", " ")
+                        Send-Json $Res "{`"error`":{`"message`":`"Network error reaching Gemini API: $netErr`"}}" 502
+                    }
+                }
+                continue
+            }
+
+            if ($Path -eq "/api/local-tts" -and $Method -eq "POST") {
+                $bodyBytes = Read-RequestBytes $Req
+                $bodyText = $Utf8NoBom.GetString($bodyBytes)
+                $ttsObj = $JsonSerializer.DeserializeObject($bodyText)
+                $speakText = [string]$ttsObj["text"]
+                $preferZh = [bool]$ttsObj["preferChinese"]
+
+                $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+                try {
+                    $installed = $synth.GetInstalledVoices() | Where-Object { $_.Enabled }
+                    $chosen = $null
+                    if ($preferZh) {
+                        $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match "^zh" } | Select-Object -First 1
+                    } else {
+                        $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match "^en-GB" } | Select-Object -First 1
+                        if (-not $chosen) {
+                            $chosen = $installed | Where-Object { $_.VoiceInfo.Culture.Name -match "^en" } | Select-Object -First 1
+                        }
+                    }
+                    if ($chosen) {
+                        $synth.SelectVoice($chosen.VoiceInfo.Name)
+                    }
+                    $wavMs = New-Object System.IO.MemoryStream
+                    $synth.SetOutputToWaveStream($wavMs)
+                    $synth.Speak($speakText)
+                    $wavOut = $wavMs.ToArray()
+                    $wavMs.Dispose()
+                    Send-Bytes -Response $Res -Bytes $wavOut -ContentType "audio/wav" -StatusCode 200
+                } finally {
+                    $synth.Dispose()
+                }
+                continue
+            }
+
+            if ($Path -eq "/api/vocab") {
+                if ($Method -eq "GET") {
+                    $txt = if (Test-Path $VocabFile) { [System.IO.File]::ReadAllText($VocabFile, $Utf8NoBom) } else { "[]" }
+                    Send-Json $Res $txt
+                    continue
+                }
+                if ($Method -eq "POST" -or $Method -eq "PUT") {
+                    $bodyBytes = Read-RequestBytes $Req
+                    $bodyText = $Utf8NoBom.GetString($bodyBytes).Trim()
+                    if (-not $bodyText.StartsWith("[")) {
+                        Send-Json $Res '{"error":"Expected JSON array"}' 400
+                        continue
+                    }
+                    [System.IO.File]::WriteAllText($VocabFile, $bodyText, $Utf8NoBom)
+                    Send-Json $Res '{"ok":true}'
+                    continue
+                }
+            }
+
+            # Static file serving from public/
+            $relPath = if ($Path -eq "/" -or [string]::IsNullOrWhiteSpace($Path)) { "index.html" } else { $Path.TrimStart('/') }
+            $relPath = $relPath -replace '/', '\'
+            $candidate = [System.IO.Path]::GetFullPath((Join-Path $PublicDir $relPath))
+            $publicFull = [System.IO.Path]::GetFullPath($PublicDir)
+
+            if (-not $candidate.StartsWith($publicFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Send-Json $Res '{"error":"Forbidden"}' 403
+                continue
+            }
+
+            if (Test-Path $candidate -PathType Leaf) {
+                $fileBytes = [System.IO.File]::ReadAllBytes($candidate)
+                $mime = Get-MimeType $candidate
+                Send-Bytes -Response $Res -Bytes $fileBytes -ContentType $mime -StatusCode 200
+            } else {
+                Send-Json $Res '{"error":"Not found"}' 404
+            }
+        } catch {
+            $errMsg = ($_.Exception.Message -replace '"', '\"' -replace "`r|`n", " ")
+            try {
+                Send-Json $Res "{`"error`":`"$errMsg`"}" 500
+            } catch {}
+        }
+    }
+} finally {
+    if ($Listener.IsListening) {
+        $Listener.Stop()
+    }
+    $Listener.Close()
+}

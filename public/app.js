@@ -1,0 +1,2392 @@
+// Main Application Controller for Economist Gemini Reader & Tutor
+
+(function () {
+  // Application State
+  let articles = [];
+  let currentArticle = null;
+  let flatSentences = [];
+  let currentSentenceIdx = 0;
+  let selectedPhrase = "";
+  let vocabList = [];
+
+  // Dedicated Bookshelf View & Filter State
+  let activeView = "shelf"; // "shelf" | "reader"
+  let shelfCategoryFilter = "ALL";
+  let shelfIssueFilter = "ALL";
+  let shelfStatusFilter = "ALL";
+  let shelfSortOrder = "page_asc";
+  let shelfSearchQuery = "";
+  let shelfLayoutMode = "grouped"; // "grouped" | "grid"
+  let editingCategoryArticleId = null;
+  let lastFilteredArticleIds = [];
+
+  const CANONICAL_CATEGORIES = [
+    { id: "The world this week", zh: "全球本周速览", order: 1 },
+    { id: "Leaders", zh: "社论主篇", order: 2 },
+    { id: "Letters", zh: "读者来信", order: 3 },
+    { id: "By Invitation", zh: "特邀评论", order: 4 },
+    { id: "Briefing", zh: "封面深度专论", order: 5 },
+    { id: "Britain", zh: "英国", order: 6 },
+    { id: "Europe", zh: "欧洲", order: 7 },
+    { id: "United States", zh: "美国", order: 8 },
+    { id: "The Americas", zh: "美洲", order: 9 },
+    { id: "Middle East & Africa", zh: "中东与非洲", order: 10 },
+    { id: "Asia", zh: "亚洲", order: 11 },
+    { id: "China", zh: "中国", order: 12 },
+    { id: "International", zh: "国际", order: 13 },
+    { id: "Business", zh: "商业", order: 14 },
+    { id: "Finance & economics", zh: "财经与经济", order: 15 },
+    { id: "Science & technology", zh: "科学与技术", order: 16 },
+    { id: "Culture", zh: "文化", order: 17 },
+    { id: "Obituary", zh: "讣告", order: 18 },
+    { id: "Demo / Custom", zh: "示范与自定义", order: 99 },
+  ];
+
+  // Audio Playback State
+  const articleAudio = new Audio();
+  const tutorAudio = new Audio();
+  let isPlayingArticle = false;
+  let isLoopingSentence = false;
+  let wasPlayingBeforeInterrupt = false;
+  let playbackSessionToken = 0;
+  let geminiTtsCooldownUntil = 0;
+
+  // PDF Importer State
+  let loadedPdfInfo = null;
+  let loadedLocalPdfName = "";
+  let loadedPdfFileRef = null;
+  let thumbStartPage = 1;
+  const THUMBS_PER_PAGE = 8;
+
+  // DOM References
+  const el = {
+    btnNavShelf: document.getElementById("btnNavShelf"),
+    navShelfCount: document.getElementById("navShelfCount"),
+    btnNavReader: document.getElementById("btnNavReader"),
+    navReaderTitle: document.getElementById("navReaderTitle"),
+
+    shelfPage: document.getElementById("shelfPage"),
+    btnRefreshShelf: document.getElementById("btnRefreshShelf"),
+    shelfCategoryList: document.getElementById("shelfCategoryList"),
+    shelfSearchInput: document.getElementById("shelfSearchInput"),
+    btnClearSearch: document.getElementById("btnClearSearch"),
+    shelfIssueSelect: document.getElementById("shelfIssueSelect"),
+    shelfStatusSelect: document.getElementById("shelfStatusSelect"),
+    shelfSortSelect: document.getElementById("shelfSortSelect"),
+    btnLayoutGrouped: document.getElementById("btnLayoutGrouped"),
+    btnLayoutGrid: document.getElementById("btnLayoutGrid"),
+    shelfStatsSummary: document.getElementById("shelfStatsSummary"),
+    btnResetFilters: document.getElementById("btnResetFilters"),
+    shelfCardsContainer: document.getElementById("shelfCardsContainer"),
+
+    readerWorkspace: document.getElementById("readerWorkspace"),
+    btnBackToShelf: document.getElementById("btnBackToShelf"),
+    btnToggleArticleDone: document.getElementById("btnToggleArticleDone"),
+    btnPrevArticle: document.getElementById("btnPrevArticle"),
+    btnNextArticle: document.getElementById("btnNextArticle"),
+
+    categoryModal: document.getElementById("categoryModal"),
+    catModalArticleTitle: document.getElementById("catModalArticleTitle"),
+    selectEditCategory: document.getElementById("selectEditCategory"),
+    inputCustomCategory: document.getElementById("inputCustomCategory"),
+    inputEditTags: document.getElementById("inputEditTags"),
+    btnSaveCategory: document.getElementById("btnSaveCategory"),
+
+    articleContainer: document.getElementById("articleContainer"),
+    btnPlayPause: document.getElementById("btnPlayPause"),
+    playBtnIcon: document.getElementById("playBtnIcon"),
+    playBtnLabel: document.getElementById("playBtnLabel"),
+    btnPrevSent: document.getElementById("btnPrevSent"),
+    btnNextSent: document.getElementById("btnNextSent"),
+    btnLoopSent: document.getElementById("btnLoopSent"),
+    selectTtsEngine: document.getElementById("selectTtsEngine"),
+    selectSpeed: document.getElementById("selectSpeed"),
+    btnToggleZh: document.getElementById("btnToggleZh"),
+    ttsStatusText: document.getElementById("ttsStatusText"),
+
+    anchorIndexLabel: document.getElementById("anchorIndexLabel"),
+    anchorSentenceText: document.getElementById("anchorSentenceText"),
+    btnPlayAnchor: document.getElementById("btnPlayAnchor"),
+    selectedPhraseRow: document.getElementById("selectedPhraseRow"),
+    selectedPhraseText: document.getElementById("selectedPhraseText"),
+    btnClearSelection: document.getElementById("btnClearSelection"),
+    chatMessages: document.getElementById("chatMessages"),
+    btnClearChat: document.getElementById("btnClearChat"),
+
+    btnVoiceInterrupt: document.getElementById("btnVoiceInterrupt"),
+    voiceBtnIcon: document.getElementById("voiceBtnIcon"),
+    voiceBtnText: document.getElementById("voiceBtnText"),
+    btnResumeReading: document.getElementById("btnResumeReading"),
+    recordingBar: document.getElementById("recordingBar"),
+    meterFill: document.getElementById("meterFill"),
+    btnCancelRec: document.getElementById("btnCancelRec"),
+    questionForm: document.getElementById("questionForm"),
+    questionInput: document.getElementById("questionInput"),
+    btnSendQuestion: document.getElementById("btnSendQuestion"),
+
+    selectionToolbar: document.getElementById("selectionToolbar"),
+
+    btnImportPdf: document.getElementById("btnImportPdf"),
+    btnOpenExternal: document.getElementById("btnOpenExternal"),
+    btnOpenExternalBanner: document.getElementById("btnOpenExternalBanner"),
+    idePreviewBanner: document.getElementById("idePreviewBanner"),
+    importModal: document.getElementById("importModal"),
+    localPdfsBox: document.getElementById("localPdfsBox"),
+    pdfDropZone: document.getElementById("pdfDropZone"),
+    pdfFileInput: document.getElementById("pdfFileInput"),
+    pdfWorkspace: document.getElementById("pdfWorkspace"),
+    pdfFileNameLabel: document.getElementById("pdfFileNameLabel"),
+    pdfMetaLabel: document.getElementById("pdfMetaLabel"),
+    btnScanToc: document.getElementById("btnScanToc"),
+    tocResultBox: document.getElementById("tocResultBox"),
+    pageRangeInput: document.getElementById("pageRangeInput"),
+    btnThumbPrev: document.getElementById("btnThumbPrev"),
+    btnThumbNext: document.getElementById("btnThumbNext"),
+    thumbRangeLabel: document.getElementById("thumbRangeLabel"),
+    pdfThumbGrid: document.getElementById("pdfThumbGrid"),
+    parseProgressBox: document.getElementById("parseProgressBox"),
+    parseProgressText: document.getElementById("parseProgressText"),
+    parseProgressFill: document.getElementById("parseProgressFill"),
+    btnStartPdfParse: document.getElementById("btnStartPdfParse"),
+    rawTitleInput: document.getElementById("rawTitleInput"),
+    rawTextInput: document.getElementById("rawTextInput"),
+    rawParseStatus: document.getElementById("rawParseStatus"),
+    btnStartTextParse: document.getElementById("btnStartTextParse"),
+
+    btnSettings: document.getElementById("btnSettings"),
+    apiStatusDot: document.getElementById("apiStatusDot"),
+    apiStatusLabel: document.getElementById("apiStatusLabel"),
+    settingsModal: document.getElementById("settingsModal"),
+    selectAiProvider: document.getElementById("selectAiProvider"),
+    agSettingsBox: document.getElementById("agSettingsBox"),
+    selectAgModel: document.getElementById("selectAgModel"),
+    geminiApiDetails: document.getElementById("geminiApiDetails"),
+    inputApiKey: document.getElementById("inputApiKey"),
+    inputBaseUrl: document.getElementById("inputBaseUrl"),
+    selectParseModel: document.getElementById("selectParseModel"),
+    selectQaModel: document.getElementById("selectQaModel"),
+    inputTtsModel: document.getElementById("inputTtsModel"),
+    selectTtsVoice: document.getElementById("selectTtsVoice"),
+    selectAccentMode: document.getElementById("selectAccentMode"),
+    chkAutoSpeakReply: document.getElementById("chkAutoSpeakReply"),
+    settingsTestResult: document.getElementById("settingsTestResult"),
+    btnTestApi: document.getElementById("btnTestApi"),
+    btnSaveSettings: document.getElementById("btnSaveSettings"),
+
+    btnVocabDrawer: document.getElementById("btnVocabDrawer"),
+    vocabCountBadge: document.getElementById("vocabCountBadge"),
+    vocabModal: document.getElementById("vocabModal"),
+    vocabTotalInfo: document.getElementById("vocabTotalInfo"),
+    vocabListContainer: document.getElementById("vocabListContainer"),
+    btnExportAnki: document.getElementById("btnExportAnki"),
+    btnExportMd: document.getElementById("btnExportMd"),
+
+    btnThemeToggle: document.getElementById("btnThemeToggle"),
+    themeIcon: document.getElementById("themeIcon"),
+    toastContainer: document.getElementById("toastContainer"),
+  };
+
+  // Utility Helpers
+  function showToast(msg, durationMs = 3200) {
+    const div = document.createElement("div");
+    div.className = "toast";
+    div.textContent = msg;
+    el.toastContainer.appendChild(div);
+    setTimeout(() => div.remove(), durationMs);
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderSimpleMarkdown(md) {
+    const escaped = escapeHtml(md || "");
+    const lines = escaped.split(/\r?\n/);
+    const htmlLines = [];
+    let inList = false;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trimEnd();
+      const formatted = line
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*(.+?)\*/g, "<em>$1</em>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>");
+
+      if (/^#{1,4}\s+/.test(formatted)) {
+        if (inList) {
+          htmlLines.push("</ul>");
+          inList = false;
+        }
+        const titleTxt = formatted.replace(/^#{1,4}\s+/, "");
+        htmlLines.push(`<h4>${titleTxt}</h4>`);
+      } else if (/^[-*•]\s+/.test(formatted) || /^\d+\.\s+/.test(formatted)) {
+        if (!inList) {
+          htmlLines.push("<ul>");
+          inList = true;
+        }
+        const itemTxt = formatted.replace(/^([-*•]|\d+\.)\s+/, "");
+        htmlLines.push(`<li>${itemTxt}</li>`);
+      } else if (formatted.trim() === "") {
+        if (inList) {
+          htmlLines.push("</ul>");
+          inList = false;
+        }
+      } else {
+        if (inList) {
+          htmlLines.push("</ul>");
+          inList = false;
+        }
+        htmlLines.push(`<p>${formatted}</p>`);
+      }
+    }
+    if (inList) htmlLines.push("</ul>");
+    return htmlLines.join("");
+  }
+
+  function openModal(id) {
+    document.getElementById(id)?.classList.remove("hidden");
+  }
+
+  function closeModal(id) {
+    document.getElementById(id)?.classList.add("hidden");
+  }
+
+  function requireApiKeyOrOpenSettings() {
+    if (window.GeminiService.isUsingAntigravity()) {
+      return true;
+    }
+    const s = window.GeminiService.getSettings();
+    if (!s.apiKey) {
+      populateSettingsForm();
+      openModal("settingsModal");
+      showToast("请先切换到 Antigravity 引擎（免 Key）或填写 Gemini API Key");
+      return false;
+    }
+    return true;
+  }
+
+  function updateApiStatusIndicator() {
+    const s = window.GeminiService.getSettings();
+    if (window.GeminiService.isUsingAntigravity()) {
+      el.apiStatusDot.classList.add("ready");
+      if (el.apiStatusLabel) el.apiStatusLabel.textContent = "Antigravity Ultra";
+    } else if (s.apiKey) {
+      el.apiStatusDot.classList.add("ready");
+      if (el.apiStatusLabel) el.apiStatusLabel.textContent = "API 已配置";
+    } else {
+      el.apiStatusDot.classList.remove("ready");
+      if (el.apiStatusLabel) el.apiStatusLabel.textContent = "引擎设置";
+    }
+  }
+
+  // Persistence Calls to server.ps1
+  async function saveArticleToDisk(article) {
+    try {
+      await fetch(`/api/articles/${encodeURIComponent(article.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(article),
+      });
+    } catch (err) {
+      console.warn("保存文章到本地失败:", err);
+    }
+  }
+
+  async function saveVocabToDisk() {
+    el.vocabCountBadge.textContent = String(vocabList.length);
+    try {
+      await fetch("/api/vocab", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(vocabList),
+      });
+    } catch (err) {
+      console.warn("保存生词本失败:", err);
+    }
+  }
+
+  // Flatten Sentences & Render Article
+  function buildFlatSentences(article) {
+    const list = [];
+    (article.paragraphs || []).forEach((p, pIdx) => {
+      const pText = (p.sentences || []).map((s) => s.en).join(" ");
+      (p.sentences || []).forEach((s, sIdx) => {
+        list.push({
+          globalIdx: list.length,
+          pIdx,
+          sIdx,
+          en: s.en,
+          zh: s.zh || "",
+          paragraphText: pText,
+        });
+      });
+    });
+    return list;
+  }
+
+  function getCategoryMeta(catName) {
+    const found = CANONICAL_CATEGORIES.find((c) => c.id.toLowerCase() === String(catName || "").toLowerCase());
+    return found || { id: catName || "Demo / Custom", zh: "自定义栏目", order: 50 };
+  }
+
+  function inferCanonicalCategory(art) {
+    if (art.category && String(art.category).trim()) {
+      const exact = CANONICAL_CATEGORIES.find((c) => c.id.toLowerCase() === String(art.category).trim().toLowerCase());
+      return exact ? exact.id : String(art.category).trim();
+    }
+    if (art.id === "sample_economist_ai_productivity" || /Demo/i.test(art.sourceFile || "")) {
+      return "Demo / Custom";
+    }
+    const raw = String(art.section || "");
+    for (const c of CANONICAL_CATEGORIES) {
+      if (c.id !== "Demo / Custom" && raw.toLowerCase().startsWith(c.id.toLowerCase())) {
+        return c.id;
+      }
+    }
+    if (/world this week/i.test(raw)) return "The world this week";
+    if (/leader/i.test(raw)) return "Leaders";
+    if (/letter/i.test(raw)) return "Letters";
+    if (/invitation/i.test(raw)) return "By Invitation";
+    if (/briefing/i.test(raw)) return "Briefing";
+    if (/britain|bagehot/i.test(raw)) return "Britain";
+    if (/europe|charlemagne/i.test(raw)) return "Europe";
+    if (/united states|lexington/i.test(raw)) return "United States";
+    if (/americas/i.test(raw)) return "The Americas";
+    if (/middle east|africa/i.test(raw)) return "Middle East & Africa";
+    if (/china|chaguan/i.test(raw)) return "China";
+    if (/asia|ashoka/i.test(raw)) return "Asia";
+    if (/international|telegram/i.test(raw)) return "International";
+    if (/business|bartleby|schumpeter/i.test(raw)) return "Business";
+    if (/finance|economics|buttonwood|free exchange/i.test(raw)) return "Finance & economics";
+    if (/science|technology|well informed/i.test(raw)) return "Science & technology";
+    if (/culture|books|arts/i.test(raw)) return "Culture";
+    if (/obituary/i.test(raw)) return "Obituary";
+    return raw.trim() || "Demo / Custom";
+  }
+
+  function inferPageNumber(art) {
+    if (typeof art.pageNumber === "number" && Number.isFinite(art.pageNumber)) {
+      return art.pageNumber;
+    }
+    const m = /(\d+)/.exec(String(art.pageRange || ""));
+    if (m && !/Demo/i.test(art.pageRange || "")) {
+      return parseInt(m[1], 10);
+    }
+    const idMatch = /_p(\d+)_/i.exec(String(art.id || ""));
+    if (idMatch) {
+      return parseInt(idMatch[1], 10);
+    }
+    return 999;
+  }
+
+  function inferIssueLabel(art) {
+    if (art.issueTitle && String(art.issueTitle).trim()) return String(art.issueTitle).trim();
+    const src = String(art.sourceFile || "");
+    if (/5_December_2026/i.test(src)) return "The Economist · Dec 5th–11th 2026";
+    if (/Demo|Built-in/i.test(src)) return "内置精读示范文章";
+    return src || "未命名来源";
+  }
+
+  function getArticleStats(art) {
+    let sentCount = 0;
+    let wordCount = 0;
+    for (const p of art.paragraphs || []) {
+      for (const s of p.sentences || []) {
+        sentCount++;
+        const words = String(s.en || "").trim().split(/\s+/).filter(Boolean);
+        wordCount += words.length;
+      }
+    }
+    return { sentCount, wordCount };
+  }
+
+  function normalizeArticleRecord(art) {
+    art.category = inferCanonicalCategory(art);
+    art.pageNumber = inferPageNumber(art);
+    art.issueTitle = inferIssueLabel(art);
+    if (!Array.isArray(art.tags)) art.tags = [];
+    if (!Array.isArray(art.chatHistory)) art.chatHistory = [];
+    const stats = getArticleStats(art);
+    art._sentCount = stats.sentCount;
+    art._wordCount = stats.wordCount;
+    return art;
+  }
+
+  function switchMainView(viewName) {
+    activeView = viewName === "reader" ? "reader" : "shelf";
+    if (activeView === "shelf") {
+      stopAllPlayback();
+    }
+    if (el.shelfPage) el.shelfPage.classList.toggle("hidden", activeView !== "shelf");
+    if (el.readerWorkspace) el.readerWorkspace.classList.toggle("hidden", activeView !== "reader");
+    if (el.btnNavShelf) el.btnNavShelf.classList.toggle("active", activeView === "shelf");
+    if (el.btnNavReader) el.btnNavReader.classList.toggle("active", activeView === "reader");
+    if (activeView === "shelf") {
+      renderArticleShelf();
+    }
+  }
+
+  function populateIssueSelectOptions() {
+    if (!el.shelfIssueSelect) return;
+    const issues = Array.from(new Set(articles.map((a) => a.issueTitle || "未命名来源")));
+    const prev = shelfIssueFilter;
+    el.shelfIssueSelect.innerHTML =
+      `<option value="ALL">全部期刊来源 (${articles.length} 篇)</option>` +
+      issues
+        .map((iss) => {
+          const cnt = articles.filter((a) => a.issueTitle === iss).length;
+          return `<option value="${escapeHtml(iss)}">${escapeHtml(iss)} (${cnt} 篇)</option>`;
+        })
+        .join("");
+    if (issues.includes(prev)) {
+      el.shelfIssueSelect.value = prev;
+    } else {
+      shelfIssueFilter = "ALL";
+      el.shelfIssueSelect.value = "ALL";
+    }
+  }
+
+  function matchArticleSearch(art, qLower) {
+    if (!qLower) return { matched: true, matchZone: "" };
+    if (
+      String(art.title || "").toLowerCase().includes(qLower) ||
+      String(art.subtitle || "").toLowerCase().includes(qLower)
+    ) {
+      return { matched: true, matchZone: "标题匹配" };
+    }
+    if (
+      String(art.category || "").toLowerCase().includes(qLower) ||
+      String(art.section || "").toLowerCase().includes(qLower) ||
+      (art.tags || []).some((t) => String(t).toLowerCase().includes(qLower))
+    ) {
+      return { matched: true, matchZone: "分类/标签匹配" };
+    }
+    if (String(art.summary_zh || "").toLowerCase().includes(qLower)) {
+      return { matched: true, matchZone: "导读匹配" };
+    }
+    if (
+      (art.vocabulary || []).some(
+        (v) =>
+          String(v.word || "").toLowerCase().includes(qLower) ||
+          String(v.meaning_zh || "").toLowerCase().includes(qLower) ||
+          String(v.economist_usage || "").toLowerCase().includes(qLower)
+      )
+    ) {
+      return { matched: true, matchZone: "核心词汇匹配" };
+    }
+    for (const p of art.paragraphs || []) {
+      for (const s of p.sentences || []) {
+        if (
+          String(s.en || "").toLowerCase().includes(qLower) ||
+          String(s.zh || "").toLowerCase().includes(qLower)
+        ) {
+          return { matched: true, matchZone: "正文原句匹配" };
+        }
+      }
+    }
+    return { matched: false, matchZone: "" };
+  }
+
+  function renderArticleShelf() {
+    articles.forEach(normalizeArticleRecord);
+    if (el.navShelfCount) el.navShelfCount.textContent = String(articles.length);
+    populateIssueSelectOptions();
+
+    const qLower = shelfSearchQuery.trim().toLowerCase();
+    if (el.btnClearSearch) {
+      el.btnClearSearch.classList.toggle("hidden", !qLower);
+    }
+
+    // 1. Pre-filter by Issue, Status, and Search Query so category rail shows live counts!
+    const baseFiltered = [];
+    const matchZones = new Map();
+
+    for (const art of articles) {
+      if (shelfIssueFilter !== "ALL" && art.issueTitle !== shelfIssueFilter) continue;
+      if (shelfStatusFilter === "unread" && art.studyStatus === "done") continue;
+      if (shelfStatusFilter === "done" && art.studyStatus !== "done") continue;
+      if (shelfStatusFilter === "notes" && (!art.chatHistory || art.chatHistory.length === 0)) continue;
+
+      const m = matchArticleSearch(art, qLower);
+      if (!m.matched) continue;
+      if (m.matchZone && qLower) matchZones.set(art.id, m.matchZone);
+      baseFiltered.push(art);
+    }
+
+    // 2. Build Category Counts & Render Left Category Rail
+    const catCounts = new Map();
+    for (const art of baseFiltered) {
+      catCounts.set(art.category, (catCounts.get(art.category) || 0) + 1);
+    }
+
+    const allKnownCats = new Set([
+      ...CANONICAL_CATEGORIES.map((c) => c.id),
+      ...articles.map((a) => a.category),
+    ]);
+    const orderedCats = Array.from(allKnownCats)
+      .filter((catId) => articles.some((a) => a.category === catId))
+      .sort((a, b) => getCategoryMeta(a).order - getCategoryMeta(b).order);
+
+    if (shelfCategoryFilter !== "ALL" && !orderedCats.includes(shelfCategoryFilter)) {
+      shelfCategoryFilter = "ALL";
+    }
+
+    if (el.shelfCategoryList) {
+      const allBtnHtml = `
+        <button class="shelf-cat-btn ${shelfCategoryFilter === "ALL" ? "active" : ""}" data-cat-id="ALL">
+          <div class="shelf-cat-name">
+            <span class="shelf-cat-en">📚 All Sections</span>
+            <span class="shelf-cat-zh">全部栏目文章</span>
+          </div>
+          <span class="pill-count">${baseFiltered.length}</span>
+        </button>
+      `;
+      const catBtnsHtml = orderedCats
+        .map((catId) => {
+          const meta = getCategoryMeta(catId);
+          const cnt = catCounts.get(catId) || 0;
+          return `
+            <button class="shelf-cat-btn ${shelfCategoryFilter === catId ? "active" : ""}" data-cat-id="${escapeHtml(catId)}">
+              <div class="shelf-cat-name">
+                <span class="shelf-cat-en">${escapeHtml(catId)}</span>
+                <span class="shelf-cat-zh">${escapeHtml(meta.zh)}</span>
+              </div>
+              <span class="pill-count">${cnt}</span>
+            </button>
+          `;
+        })
+        .join("");
+
+      el.shelfCategoryList.innerHTML = allBtnHtml + catBtnsHtml;
+      el.shelfCategoryList.querySelectorAll("[data-cat-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          shelfCategoryFilter = btn.getAttribute("data-cat-id");
+          renderArticleShelf();
+        });
+      });
+    }
+
+    // 3. Apply Category Filter & Sort
+    let finalArticles =
+      shelfCategoryFilter === "ALL"
+        ? baseFiltered.slice()
+        : baseFiltered.filter((a) => a.category === shelfCategoryFilter);
+
+    finalArticles.sort((a, b) => {
+      if (shelfSortOrder === "page_asc") {
+        if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+        return String(a.title || "").localeCompare(String(b.title || ""));
+      }
+      if (shelfSortOrder === "short_first") {
+        return (a._wordCount || 0) - (b._wordCount || 0);
+      }
+      if (shelfSortOrder === "long_first") {
+        return (b._wordCount || 0) - (a._wordCount || 0);
+      }
+      // recent
+      return String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
+    });
+
+    lastFilteredArticleIds = finalArticles.map((a) => a.id);
+
+    // 4. Stats Bar
+    const totalDone = articles.filter((a) => a.studyStatus === "done").length;
+    const hasFilter =
+      shelfCategoryFilter !== "ALL" ||
+      shelfIssueFilter !== "ALL" ||
+      shelfStatusFilter !== "ALL" ||
+      Boolean(qLower);
+
+    if (el.shelfStatsSummary) {
+      el.shelfStatsSummary.innerHTML =
+        `当前显示 <strong>${finalArticles.length}</strong> 篇` +
+        (shelfCategoryFilter !== "ALL" ? ` · 栏目：<strong>${escapeHtml(shelfCategoryFilter)}</strong>` : "") +
+        (qLower ? ` · 搜寻词：<strong>"${escapeHtml(shelfSearchQuery.trim())}"</strong>` : "") +
+        ` <span class="muted-small">（书架总计 ${articles.length} 篇 · 覆盖 ${orderedCats.length} 个分类 · 已精读 ${totalDone} 篇）</span>`;
+    }
+    if (el.btnResetFilters) {
+      el.btnResetFilters.classList.toggle("hidden", !hasFilter);
+    }
+
+    // 5. Render Cards (Grouped by Category or Flat Grid)
+    if (!el.shelfCardsContainer) return;
+    if (finalArticles.length === 0) {
+      el.shelfCardsContainer.innerHTML = `
+        <div class="chat-empty">
+          🔎 没有找到符合当前筛选条件的文章。<br/><br/>
+          试试清空搜寻词或点击右上角「重置全部筛选条件」。
+        </div>
+      `;
+      return;
+    }
+
+    function renderCardHtml(art) {
+      const isCurrent = currentArticle && currentArticle.id === art.id;
+      const isDone = art.studyStatus === "done";
+      const noteTurns = Math.floor((art.chatHistory?.length || 0) / 2);
+      const matchBadge = matchZones.get(art.id);
+      const tagList = [
+        ...(art.tags || []).slice(0, 4),
+        ...(art.vocabulary || []).slice(0, 2).map((v) => v.word),
+      ].filter(Boolean);
+
+      return `
+        <div class="shelf-card ${isCurrent ? "active-reading" : ""} ${isDone ? "is-done" : ""}" data-card-id="${escapeHtml(art.id)}">
+          <div class="shelf-card-badges">
+            <span class="badge-cat">${escapeHtml(art.category)}</span>
+            ${art.pageRange ? `<span class="badge-page">${escapeHtml(art.pageRange)}</span>` : ""}
+            ${isDone ? `<span class="badge-done">✓ 已精读</span>` : ""}
+            ${noteTurns > 0 ? `<span class="badge-notes">💬 ${noteTurns} 条精讲</span>` : ""}
+            ${matchBadge ? `<span class="badge-match">${escapeHtml(matchBadge)}</span>` : ""}
+          </div>
+          <h3 class="shelf-card-title" data-open-read="${escapeHtml(art.id)}">${escapeHtml(art.title)}</h3>
+          ${art.subtitle ? `<div class="shelf-card-subtitle">${escapeHtml(art.subtitle)}</div>` : ""}
+          ${art.summary_zh ? `<div class="shelf-card-summary">${escapeHtml(art.summary_zh)}</div>` : ""}
+          ${
+            tagList.length
+              ? `<div class="shelf-card-tags">${tagList
+                  .slice(0, 5)
+                  .map((t) => `<span class="shelf-tag" data-filter-tag="${escapeHtml(t)}">#${escapeHtml(t.slice(0, 24))}</span>`)
+                  .join("")}</div>`
+              : ""
+          }
+          <div class="shelf-card-footer">
+            <span class="shelf-card-meta">${art._sentCount} 句 · ~${art._wordCount} 词</span>
+            <div class="shelf-card-actions">
+              <button class="btn btn-primary btn-sm" data-open-read="${escapeHtml(art.id)}">📖 精读</button>
+              <button class="btn-mini" data-edit-cat="${escapeHtml(art.id)}" title="修改此文章分类与标签">🏷️ 分类</button>
+              <button class="btn-mini" data-toggle-done="${escapeHtml(art.id)}" title="切换已精读/未读状态">${
+                isDone ? "↺ 未读" : "✓ 已学"
+              }</button>
+              <button class="btn-mini" data-del-art="${escapeHtml(art.id)}" title="从书架删除">🗑</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (shelfLayoutMode === "grouped" && shelfCategoryFilter === "ALL") {
+      const groupsMap = new Map();
+      for (const art of finalArticles) {
+        if (!groupsMap.has(art.category)) groupsMap.set(art.category, []);
+        groupsMap.get(art.category).push(art);
+      }
+      const groupCats = Array.from(groupsMap.keys()).sort(
+        (a, b) => getCategoryMeta(a).order - getCategoryMeta(b).order
+      );
+      el.shelfCardsContainer.innerHTML = groupCats
+        .map((catId) => {
+          const meta = getCategoryMeta(catId);
+          const list = groupsMap.get(catId);
+          return `
+            <div class="shelf-category-group">
+              <div class="shelf-group-header">
+                <span class="shelf-group-redbar"></span>
+                <span class="shelf-group-title">${escapeHtml(catId)}</span>
+                <span class="shelf-group-zh">${escapeHtml(meta.zh)}</span>
+                <span class="shelf-group-count">${list.length} 篇文章</span>
+              </div>
+              <div class="shelf-cards-grid">
+                ${list.map(renderCardHtml).join("")}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    } else {
+      el.shelfCardsContainer.innerHTML = `
+        <div class="shelf-cards-grid">
+          ${finalArticles.map(renderCardHtml).join("")}
+        </div>
+      `;
+    }
+
+    // Bind Card Interactions
+    el.shelfCardsContainer.querySelectorAll("[data-open-read]").forEach((node) => {
+      node.addEventListener("click", () => {
+        const id = node.getAttribute("data-open-read");
+        selectArticle(id, true);
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-filter-tag]").forEach((tagEl) => {
+      tagEl.addEventListener("click", () => {
+        const tagTxt = tagEl.getAttribute("data-filter-tag") || "";
+        shelfSearchQuery = tagTxt;
+        if (el.shelfSearchInput) el.shelfSearchInput.value = tagTxt;
+        renderArticleShelf();
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-toggle-done]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-toggle-done");
+        const art = articles.find((a) => a.id === id);
+        if (!art) return;
+        art.studyStatus = art.studyStatus === "done" ? "unread" : "done";
+        await saveArticleToDisk(art);
+        if (currentArticle && currentArticle.id === art.id) updateReaderDoneButton();
+        renderArticleShelf();
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-edit-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openCategoryEditorModal(btn.getAttribute("data-edit-cat"));
+      });
+    });
+
+    el.shelfCardsContainer.querySelectorAll("[data-del-art]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-del-art");
+        const art = articles.find((a) => a.id === id);
+        if (!art || !confirm(`确定从书架删除《${art.title}》吗？`)) return;
+        await fetch(`/api/articles/${encodeURIComponent(art.id)}`, { method: "DELETE" }).catch(() => {});
+        articles = articles.filter((a) => a.id !== art.id);
+        if (articles.length === 0) {
+          articles = [normalizeArticleRecord(structuredClone(window.SAMPLE_ECONOMIST_ARTICLE))];
+          await saveArticleToDisk(articles[0]);
+        }
+        if (currentArticle && currentArticle.id === art.id) {
+          selectArticle(articles[0].id, false);
+        }
+        renderArticleShelf();
+        showToast("已删除文章");
+      });
+    });
+  }
+
+  function openCategoryEditorModal(articleId) {
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return;
+    editingCategoryArticleId = art.id;
+    el.catModalArticleTitle.textContent = `文章：《${art.title}》 (${art.pageRange || ""})`;
+    el.selectEditCategory.innerHTML = CANONICAL_CATEGORIES.map(
+      (c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.id)} · ${escapeHtml(c.zh)}</option>`
+    ).join("");
+
+    const isKnown = CANONICAL_CATEGORIES.some((c) => c.id === art.category);
+    if (isKnown) {
+      el.selectEditCategory.value = art.category;
+      el.inputCustomCategory.value = "";
+    } else {
+      el.selectEditCategory.value = "Demo / Custom";
+      el.inputCustomCategory.value = art.category || "";
+    }
+    el.inputEditTags.value = (art.tags || []).join(", ");
+    openModal("categoryModal");
+  }
+
+  function updateReaderDoneButton() {
+    if (!el.btnToggleArticleDone || !currentArticle) return;
+    const isDone = currentArticle.studyStatus === "done";
+    el.btnToggleArticleDone.classList.toggle("active", isDone);
+    el.btnToggleArticleDone.textContent = isDone ? "✓ 已精读" : "✓ 标为已学";
+  }
+
+  function selectArticle(articleId, switchToReader = false) {
+    stopAllPlayback();
+    const found = articles.find((a) => a.id === articleId) || articles[0];
+    if (!found) return;
+    normalizeArticleRecord(found);
+    currentArticle = found;
+    flatSentences = buildFlatSentences(currentArticle);
+    currentSentenceIdx = 0;
+    clearSelectedPhrase();
+
+    if (el.navReaderTitle) {
+      el.navReaderTitle.textContent = currentArticle.title;
+    }
+    updateReaderDoneButton();
+    renderCurrentArticleBody();
+    updateAnchorSentenceUI(0, false);
+    renderChatHistory();
+
+    if (switchToReader) {
+      switchMainView("reader");
+    } else if (activeView === "shelf") {
+      renderArticleShelf();
+    }
+  }
+
+  function renderCurrentArticleBody() {
+    if (!currentArticle) return;
+    let globalCounter = 0;
+
+    const paragraphsHtml = (currentArticle.paragraphs || [])
+      .map((p) => {
+        const sentencesHtml = (p.sentences || [])
+          .map((s) => {
+            const idx = globalCounter++;
+            return `<span class="ed-sentence" data-sent-idx="${idx}"><sup class="ed-sentence-num">${idx + 1}</sup>${escapeHtml(s.en)}</span> `;
+          })
+          .join("");
+
+        const zhJoined = (p.sentences || [])
+          .map((s) => escapeHtml(s.zh || ""))
+          .filter(Boolean)
+          .join(" ");
+
+        return `
+          <div class="ed-paragraph">
+            <div class="ed-en-block">${sentencesHtml}</div>
+            ${zhJoined ? `<div class="ed-zh-block">${zhJoined}</div>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+
+    const vocabHtml =
+      currentArticle.vocabulary && currentArticle.vocabulary.length > 0
+        ? `
+      <div class="ed-vocab-section">
+        <div class="ed-vocab-heading">📌 Gemini 提炼的《经济学人》地道表达与句法亮点</div>
+        <div class="vocab-cards-grid">
+          ${currentArticle.vocabulary
+            .map(
+              (v, vIdx) => `
+            <div class="vocab-card">
+              <div class="vocab-card-top">
+                <span class="vocab-word">${escapeHtml(v.word)}</span>
+                <span class="vocab-phonetic">${escapeHtml(v.phonetic || "")}</span>
+              </div>
+              <div class="vocab-meaning">${escapeHtml(v.meaning_zh)}</div>
+              <div class="vocab-note">${escapeHtml(v.economist_usage || "")}</div>
+              <div class="vocab-card-actions">
+                <button class="btn-mini" data-vocab-speak="${vIdx}">🔊 朗读</button>
+                <button class="btn-mini" data-vocab-save="${vIdx}">⭐ 加入生词本</button>
+              </div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+        : "";
+
+    el.articleContainer.innerHTML = `
+      <div class="ed-top-rule"></div>
+      <div class="ed-section">${escapeHtml(currentArticle.section || "The Economist")}</div>
+      <h1 class="ed-title">${escapeHtml(currentArticle.title)}</h1>
+      ${currentArticle.subtitle ? `<p class="ed-subtitle">${escapeHtml(currentArticle.subtitle)}</p>` : ""}
+      ${
+        currentArticle.summary_zh
+          ? `<div class="ed-summary-box">
+               <div class="ed-summary-title">📖 中文背景导读（Gemini 解析生成）</div>
+               <div>${escapeHtml(currentArticle.summary_zh)}</div>
+             </div>`
+          : ""
+      }
+      ${paragraphsHtml}
+      ${vocabHtml}
+    `;
+
+    // Bind sentence click & double-click events
+    el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
+      const idx = parseInt(span.getAttribute("data-sent-idx"), 10);
+      span.addEventListener("click", () => {
+        // Don't override if user is dragging a text selection
+        const sel = window.getSelection();
+        if (sel && sel.toString().trim().length > 0) return;
+        updateAnchorSentenceUI(idx, false);
+        if (isPlayingArticle) {
+          playSentenceAt(idx, true);
+        }
+      });
+
+      span.addEventListener("dblclick", () => {
+        playSentenceAt(idx, true);
+      });
+    });
+
+    // Bind bottom vocab card actions
+    el.articleContainer.querySelectorAll("[data-vocab-speak]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const v = currentArticle.vocabulary[parseInt(btn.getAttribute("data-vocab-speak"), 10)];
+        if (v) speakSnippet(v.word);
+      });
+    });
+
+    el.articleContainer.querySelectorAll("[data-vocab-save]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const v = currentArticle.vocabulary[parseInt(btn.getAttribute("data-vocab-save"), 10)];
+        if (v) {
+          addVocabEntry({
+            word: v.word,
+            meaning_zh: `${v.meaning_zh} (${v.economist_usage || ""})`,
+            source_sentence: currentArticle.title,
+            article_title: currentArticle.title,
+          });
+        }
+      });
+    });
+  }
+
+  function updateAnchorSentenceUI(idx, scrollIntoView = true) {
+    if (!flatSentences.length) return;
+    const clamped = Math.max(0, Math.min(flatSentences.length - 1, idx));
+    currentSentenceIdx = clamped;
+
+    el.articleContainer.querySelectorAll(".ed-sentence").forEach((span) => {
+      const sIdx = parseInt(span.getAttribute("data-sent-idx"), 10);
+      span.classList.toggle("active", sIdx === clamped);
+      if (sIdx === clamped && scrollIntoView) {
+        span.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+
+    const sentObj = flatSentences[clamped];
+    el.anchorIndexLabel.textContent = `#${clamped + 1} / ${flatSentences.length}`;
+    el.anchorSentenceText.textContent = sentObj ? sentObj.en : "";
+  }
+
+  // Gemini TTS Audio Queue & N+1 Prefetching
+  function getSentenceCacheKey(articleId, sentIdx) {
+    return `${articleId}_s${sentIdx}`;
+  }
+
+  let audioGestureUnlocked = false;
+  const SILENT_WAV_DATA_URI =
+    "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+  function unlockAudioElements() {
+    if (audioGestureUnlocked) return;
+    audioGestureUnlocked = true;
+    for (const a of [articleAudio, tutorAudio]) {
+      try {
+        a.src = SILENT_WAV_DATA_URI;
+        const p = a.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => a.pause()).catch(() => {});
+        }
+      } catch {}
+    }
+  }
+
+  function updatePlayButtonUI() {
+    if (isPlayingArticle) {
+      el.playBtnIcon.textContent = "⏸";
+      el.playBtnLabel.textContent = "暂停朗读";
+    } else {
+      el.playBtnIcon.textContent = "▶";
+      el.playBtnLabel.textContent = "朗读全文";
+    }
+  }
+
+  function shouldUseBrowserTts() {
+    const mode = el.selectTtsEngine ? el.selectTtsEngine.value : "auto";
+    if (mode === "browser") return true;
+    if (mode === "gemini") return false;
+    const s = window.GeminiService.getSettings();
+    return !s.apiKey;
+  }
+
+  async function openInSystemBrowser() {
+    showToast("正在用系统默认浏览器打开 http://localhost:8765/（支持真实声音与麦克风）…", 4500);
+    try {
+      const res = await fetch("/api/open-browser", { method: "POST" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+    } catch {
+      showToast("请手动在 Chrome / Edge 地址栏打开 http://localhost:8765/", 5000);
+    }
+  }
+
+  function pickPreferredBrowserVoice(voices, preferChinese) {
+    if (!voices || !voices.length) return null;
+    if (preferChinese) {
+      return (
+        voices.find((v) => /zh/i.test(v.lang) && /Natural|Online|Google|Xiaoxiao/i.test(v.name)) ||
+        voices.find((v) => /zh/i.test(v.lang)) ||
+        voices[0]
+      );
+    }
+    return (
+      voices.find((v) => /en-GB/i.test(v.lang) && /Natural|Online|Google|Sonia|Ryan|Libby/i.test(v.name)) ||
+      voices.find((v) => /en-GB/i.test(v.lang)) ||
+      voices.find((v) => /^en/i.test(v.lang) && /Natural|Online|Google/i.test(v.name)) ||
+      voices.find((v) => /^en/i.test(v.lang)) ||
+      voices[0]
+    );
+  }
+
+  async function speakViaLocalEngine(targetAudioEl, text, rate, preferChinese, myToken, onEnded, onError) {
+    const voices =
+      !navigator.webdriver && window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : [];
+    if (voices.length > 0) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      const chosenVoice = pickPreferredBrowserVoice(voices, preferChinese);
+      if (chosenVoice) {
+        utter.voice = chosenVoice;
+        utter.lang = chosenVoice.lang;
+      } else {
+        utter.lang = preferChinese ? "zh-CN" : "en-GB";
+      }
+      utter.rate = rate || 1.0;
+      utter.onend = () => {
+        if (myToken !== undefined && myToken !== playbackSessionToken) return;
+        onEnded();
+      };
+      utter.onerror = (ev) => {
+        if (ev.error === "canceled" || ev.error === "interrupted") return;
+        if (myToken !== undefined && myToken !== playbackSessionToken) return;
+        onError(new Error("浏览器语音朗读出错: " + (ev.error || "unknown")));
+      };
+      window.speechSynthesis.speak(utter);
+      return;
+    }
+
+    try {
+      const res = await fetch("/api/local-tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, preferChinese: Boolean(preferChinese) }),
+      });
+      if (!res.ok) throw new Error("本地语音服务返回 HTTP " + res.status);
+      const blob = await res.blob();
+      if (myToken !== undefined && myToken !== playbackSessionToken) return;
+      const url = URL.createObjectURL(blob);
+      targetAudioEl.src = url;
+      targetAudioEl.playbackRate = rate || 1.0;
+      targetAudioEl.onended = () => {
+        URL.revokeObjectURL(url);
+        onEnded();
+      };
+      await targetAudioEl.play();
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  function stopAllPlayback() {
+    playbackSessionToken++;
+    isPlayingArticle = false;
+    articleAudio.ontimeupdate = null;
+    articleAudio.pause();
+    tutorAudio.pause();
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    updatePlayButtonUI();
+  }
+
+  function pauseForInterruption() {
+    if (isPlayingArticle) {
+      wasPlayingBeforeInterrupt = true;
+      el.btnResumeReading.classList.remove("hidden");
+    }
+    stopAllPlayback();
+    el.ttsStatusText.textContent = "已暂停朗读 · 等待你提问";
+  }
+
+  async function playSentenceAt(idx, continuous = true) {
+    if (!currentArticle || !flatSentences[idx]) return;
+    unlockAudioElements();
+    const engineMode = el.selectTtsEngine ? el.selectTtsEngine.value : "auto";
+    const useLocal = shouldUseBrowserTts();
+    if (!useLocal && !requireApiKeyOrOpenSettings()) return;
+
+    tutorAudio.pause();
+    articleAudio.ontimeupdate = null;
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+
+    const myToken = ++playbackSessionToken;
+    isPlayingArticle = continuous;
+    wasPlayingBeforeInterrupt = false;
+    el.btnResumeReading.classList.add("hidden");
+    updatePlayButtonUI();
+    updateAnchorSentenceUI(idx, true);
+
+    const sent = flatSentences[idx];
+    const rate = parseFloat(el.selectSpeed.value) || 1.0;
+
+    const handleSentenceFinished = () => {
+      if (myToken !== playbackSessionToken) return;
+      articleAudio.ontimeupdate = null;
+      if (!continuous) {
+        isPlayingArticle = false;
+        updatePlayButtonUI();
+        el.ttsStatusText.textContent = `第 ${idx + 1} 句朗读完毕`;
+        return;
+      }
+      if (isLoopingSentence) {
+        playSentenceAt(idx, true);
+      } else if (idx + 1 < flatSentences.length) {
+        playSentenceAt(idx + 1, true);
+      } else {
+        isPlayingArticle = false;
+        updatePlayButtonUI();
+        el.ttsStatusText.textContent = "🎉 全文朗读完毕！";
+      }
+    };
+
+    if (useLocal) {
+      el.ttsStatusText.textContent = `🔊 免Key本地语音朗读第 ${idx + 1}/${flatSentences.length} 句`;
+      await speakViaLocalEngine(articleAudio, sent.en, rate, false, myToken, handleSentenceFinished, (err) => {
+        if (myToken !== playbackSessionToken) return;
+        isPlayingArticle = false;
+        updatePlayButtonUI();
+        el.ttsStatusText.textContent = "本地语音出错: " + err.message;
+        showToast(err.message);
+      });
+      return;
+    }
+
+    if (engineMode === "auto" && Date.now() < geminiTtsCooldownUntil) {
+      el.ttsStatusText.textContent = `🔊 免Key本地英音续播第 ${idx + 1}/${flatSentences.length} 句（Gemini 额度冷却中）`;
+      await speakViaLocalEngine(articleAudio, sent.en, rate, false, myToken, handleSentenceFinished, (err) => {
+        if (myToken !== playbackSessionToken) return;
+        isPlayingArticle = false;
+        updatePlayButtonUI();
+        showToast(err.message);
+      });
+      return;
+    }
+
+    const cacheKey = getSentenceCacheKey(currentArticle.id, idx);
+    const s = window.GeminiService.getSettings();
+    const voice = s.ttsVoice || "Kore";
+    const accent = s.ttsAccentMode || "verbatim";
+    const effectiveSentKey = `${cacheKey}_${voice}_${accent}`;
+
+    try {
+      // 1. Reuse already-cached single-sentence WAV on disk with 0 API calls
+      let blobUrl = null;
+      let playedAsParagraph = false;
+      let paraSentences = null;
+
+      if (continuous && !isLoopingSentence) {
+        try {
+          const sentCacheRes = await fetch(`/api/audio/${encodeURIComponent(effectiveSentKey)}`);
+          if (sentCacheRes.ok) {
+            const cachedBlob = await sentCacheRes.blob();
+            if (myToken !== playbackSessionToken) return;
+            blobUrl = URL.createObjectURL(cachedBlob);
+          }
+        } catch {}
+      }
+
+      // 2. If not cached and starting a multi-sentence paragraph, batch the entire paragraph in ONE Gemini TTS call (~80% quota savings)
+      if (!blobUrl && continuous && !isLoopingSentence && sent.sIdx === 0) {
+        const group = flatSentences.filter((item) => item.pIdx === sent.pIdx);
+        if (group.length > 1) {
+          paraSentences = group;
+          playedAsParagraph = true;
+          const paraText = group.map((item) => item.en).join(" ");
+          const paraKey = `${currentArticle.id}_p${sent.pIdx}`;
+          el.ttsStatusText.textContent = `正在由 Gemini TTS 整段合成第 ${sent.pIdx + 1} 段（共 ${group.length} 句，节省额度）…`;
+          blobUrl = await window.GeminiService.synthesizeSpeech(paraText, paraKey);
+        }
+      }
+
+      // 3. Single-sentence fallback (loop mode, single sentence play, or mid-paragraph start)
+      if (!blobUrl) {
+        el.ttsStatusText.textContent = `正在由 Gemini TTS 合成第 ${idx + 1} 句…`;
+        blobUrl = await window.GeminiService.synthesizeSpeech(sent.en, cacheKey);
+      }
+
+      if (myToken !== playbackSessionToken) return;
+
+      articleAudio.src = blobUrl;
+      articleAudio.playbackRate = rate;
+
+      if (playedAsParagraph && paraSentences) {
+        const lengths = paraSentences.map((item) => Math.max(1, (item.en || "").length));
+        const totalLen = lengths.reduce((a, b) => a + b, 0);
+        let lastHighlighted = idx;
+
+        articleAudio.ontimeupdate = () => {
+          if (myToken !== playbackSessionToken) return;
+          const dur = articleAudio.duration;
+          if (!dur || !Number.isFinite(dur) || dur <= 0) return;
+          const ratio = Math.max(0, Math.min(0.999, articleAudio.currentTime / dur));
+          let acc = 0;
+          let targetIdx = paraSentences[0].globalIdx;
+          for (let i = 0; i < paraSentences.length; i++) {
+            acc += lengths[i] / totalLen;
+            if (ratio <= acc) {
+              targetIdx = paraSentences[i].globalIdx;
+              break;
+            }
+          }
+          if (targetIdx !== lastHighlighted) {
+            lastHighlighted = targetIdx;
+            updateAnchorSentenceUI(targetIdx, true);
+            el.ttsStatusText.textContent = `🔊 Gemini 整段朗读中 · 第 ${targetIdx + 1}/${flatSentences.length} 句`;
+          }
+        };
+
+        articleAudio.onended = () => {
+          if (myToken !== playbackSessionToken) return;
+          articleAudio.ontimeupdate = null;
+          const nextGlobalIdx = paraSentences[paraSentences.length - 1].globalIdx + 1;
+          if (nextGlobalIdx < flatSentences.length) {
+            playSentenceAt(nextGlobalIdx, true);
+          } else {
+            isPlayingArticle = false;
+            updatePlayButtonUI();
+            el.ttsStatusText.textContent = "🎉 全文朗读完毕！";
+          }
+        };
+
+        el.ttsStatusText.textContent = `🔊 Gemini 整段朗读中 · 第 ${idx + 1}/${flatSentences.length} 句（省80%额度）`;
+      } else {
+        el.ttsStatusText.textContent = `🔊 Gemini 正在朗读第 ${idx + 1}/${flatSentences.length} 句（双击任意句跳转）`;
+        articleAudio.onended = handleSentenceFinished;
+      }
+
+      await articleAudio.play();
+    } catch (err) {
+      if (myToken !== playbackSessionToken) return;
+      articleAudio.ontimeupdate = null;
+      const isQuotaErr = err.status === 429 || /quota|rate|limit|exhausted/i.test(err.message || "");
+      if (isQuotaErr) {
+        geminiTtsCooldownUntil = Date.now() + 60000;
+        showToast("Gemini TTS 免费层额度暂时受限，已自动切至免 Key 本地英音继续朗读", 5500);
+      } else {
+        showToast(err.message, 5500);
+      }
+      // In "auto" mode, seamlessly fall back to local WAV / browser British TTS so reading continues!
+      if (engineMode === "auto") {
+        el.ttsStatusText.textContent = isQuotaErr
+          ? `⚠️ Gemini 额度受限，已自动切至免Key英音读第 ${idx + 1} 句`
+          : `⚠️ Gemini TTS 受限，已自动切至本地语音读第 ${idx + 1} 句`;
+        await speakViaLocalEngine(articleAudio, sent.en, rate, false, myToken, handleSentenceFinished, () => {
+          isPlayingArticle = false;
+          updatePlayButtonUI();
+        });
+      } else {
+        isPlayingArticle = false;
+        updatePlayButtonUI();
+        el.ttsStatusText.textContent = "❌ " + err.message;
+      }
+    }
+  }
+
+  async function speakSnippet(text, isTutorReply = false) {
+    unlockAudioElements();
+    const engineMode = el.selectTtsEngine ? el.selectTtsEngine.value : "auto";
+    const useLocal = shouldUseBrowserTts();
+    if (!useLocal && !requireApiKeyOrOpenSettings()) return;
+    try {
+      articleAudio.pause();
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+      isPlayingArticle = false;
+      updatePlayButtonUI();
+
+      if (useLocal) {
+        const hasChinese = /[\u4e00-\u9fa5]/.test(text);
+        el.ttsStatusText.textContent = isTutorReply ? "🎓 外教本地语音解答中…" : "🔊 免Key朗读所选词句…";
+        await speakViaLocalEngine(
+          tutorAudio,
+          text,
+          1.0,
+          hasChinese,
+          playbackSessionToken,
+          () => {
+            el.ttsStatusText.textContent = "语音播放完毕";
+          },
+          (err) => showToast(err.message)
+        );
+        return;
+      }
+
+      el.ttsStatusText.textContent = isTutorReply ? "🎓 外教正在语音解答…" : "🔊 Gemini 正在朗读所选词句…";
+      const url = await window.GeminiService.synthesizeSpeech(text, null, { isTutorReply });
+      tutorAudio.src = url;
+      tutorAudio.playbackRate = 1.0;
+      tutorAudio.onended = () => {
+        el.ttsStatusText.textContent = wasPlayingBeforeInterrupt
+          ? "答疑播报完毕 · 可点击「继续读原文」"
+          : "语音播放完毕";
+      };
+      await tutorAudio.play();
+    } catch (err) {
+      showToast("Gemini 语音失败: " + err.message, 5000);
+      if (engineMode === "auto") {
+        const hasChinese = /[\u4e00-\u9fa5]/.test(text);
+        await speakViaLocalEngine(tutorAudio, text, 1.0, hasChinese, playbackSessionToken, () => {}, () => {});
+      }
+    }
+  }
+
+  // Text Selection Floating Toolbar
+  function clearSelectedPhrase() {
+    selectedPhrase = "";
+    el.selectedPhraseRow.classList.add("hidden");
+    el.selectedPhraseText.textContent = "";
+    el.selectionToolbar.classList.add("hidden");
+  }
+
+  document.addEventListener("mouseup", (e) => {
+    if (e.target.closest("#selectionToolbar")) return;
+    setTimeout(() => {
+      const sel = window.getSelection();
+      const text = sel ? sel.toString().trim() : "";
+      if (!text || text.length < 2 || text.length > 350 || !sel.rangeCount) {
+        el.selectionToolbar.classList.add("hidden");
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      const containerEl =
+        range.commonAncestorContainer.nodeType === 1
+          ? range.commonAncestorContainer
+          : range.commonAncestorContainer.parentElement;
+
+      if (!containerEl || !el.articleContainer.contains(containerEl)) {
+        el.selectionToolbar.classList.add("hidden");
+        return;
+      }
+
+      // Anchor to the sentence containing the selection if found
+      const sentSpan = containerEl.closest(".ed-sentence");
+      if (sentSpan) {
+        const idx = parseInt(sentSpan.getAttribute("data-sent-idx"), 10);
+        if (!Number.isNaN(idx)) updateAnchorSentenceUI(idx, false);
+      }
+
+      selectedPhrase = text;
+      el.selectedPhraseText.textContent = text.length > 48 ? text.slice(0, 48) + "…" : text;
+      el.selectedPhraseRow.classList.remove("hidden");
+
+      const rect = range.getBoundingClientRect();
+      const toolbarWidth = 310;
+      const left = Math.max(12, Math.min(window.innerWidth - toolbarWidth - 12, rect.left + rect.width / 2 - toolbarWidth / 2));
+      const top = Math.max(60, rect.top - 46);
+      el.selectionToolbar.style.left = `${left}px`;
+      el.selectionToolbar.style.top = `${top}px`;
+      el.selectionToolbar.classList.remove("hidden");
+    }, 10);
+  });
+
+  el.btnClearSelection.addEventListener("click", clearSelectedPhrase);
+
+  el.selectionToolbar.querySelectorAll("[data-sel-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.getAttribute("data-sel-action");
+      const phrase = selectedPhrase;
+      el.selectionToolbar.classList.add("hidden");
+      if (!phrase) return;
+
+      if (action === "grammar") {
+        submitTutorQuestion({
+          questionText: `请解析划选片段 "${phrase}" 在当前句子中的语法结构与作用，并顺带梳理整句主干。`,
+          mode: "grammar",
+        });
+      } else if (action === "vocab") {
+        submitTutorQuestion({
+          questionText: `请详细讲解 "${phrase}" 在《经济学人》这段语境中的精准含义、隐喻用法及常见搭配。`,
+          mode: "vocab",
+        });
+      } else if (action === "speak") {
+        speakSnippet(phrase, false);
+      } else if (action === "save") {
+        const sent = flatSentences[currentSentenceIdx];
+        addVocabEntry({
+          word: phrase,
+          meaning_zh: sent?.zh || "（点击外教提问可补充详细释义）",
+          source_sentence: sent?.en || "",
+          article_title: currentArticle?.title || "",
+        });
+      }
+    });
+  });
+
+  // Tutor Chat & Voice Interruption Q&A
+  function renderChatHistory() {
+    el.chatMessages.innerHTML = "";
+    const history = currentArticle?.chatHistory || [];
+    if (history.length === 0) {
+      el.chatMessages.innerHTML = `
+        <div class="chat-empty">
+          👋 听读过程中遇到任何<strong>长难句倒装、熟词僻义、双关修辞或宏观经济背景</strong>问题：<br/><br/>
+          1️⃣ 直接点击句子 + 上方快捷标签；<br/>
+          2️⃣ 鼠标划选任意词组弹出浮窗提问；<br/>
+          3️⃣ 按下方 <strong>🎙️ 语音打断提问 (Alt+V)</strong> 直接开口问我！
+        </div>
+      `;
+      return;
+    }
+
+    history.forEach((msg, idx) => {
+      const div = document.createElement("div");
+      if (msg.role === "user") {
+        div.className = "msg-bubble msg-user";
+        div.innerHTML = `
+          ${msg.anchorLabel ? `<div class="msg-user-meta">${escapeHtml(msg.anchorLabel)}</div>` : ""}
+          <div>${escapeHtml(msg.text)}</div>
+        `;
+      } else {
+        div.className = "msg-bubble msg-assistant";
+        div.innerHTML = `
+          <div class="msg-markdown">${renderSimpleMarkdown(msg.markdown || msg.text)}</div>
+          <div class="msg-actions">
+            ${
+              msg.spokenReply
+                ? `<button class="btn-mini" data-replay-idx="${idx}">🔊 语音讲给我听</button>`
+                : ""
+            }
+            ${
+              msg.keyTakeaway && msg.keyTakeaway.word
+                ? `<button class="btn-mini" data-takeaway-idx="${idx}">⭐ 收藏「${escapeHtml(
+                    msg.keyTakeaway.word.slice(0, 22)
+                  )}」</button>`
+                : ""
+            }
+          </div>
+        `;
+      }
+      el.chatMessages.appendChild(div);
+    });
+
+    el.chatMessages.querySelectorAll("[data-replay-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const msg = currentArticle.chatHistory[parseInt(btn.getAttribute("data-replay-idx"), 10)];
+        if (msg?.spokenReply) speakSnippet(msg.spokenReply, true);
+      });
+    });
+
+    el.chatMessages.querySelectorAll("[data-takeaway-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const msg = currentArticle.chatHistory[parseInt(btn.getAttribute("data-takeaway-idx"), 10)];
+        if (msg?.keyTakeaway) {
+          addVocabEntry({
+            word: msg.keyTakeaway.word,
+            meaning_zh: msg.keyTakeaway.meaning_zh,
+            source_sentence: msg.keyTakeaway.source_sentence || flatSentences[currentSentenceIdx]?.en || "",
+            article_title: currentArticle?.title || "",
+          });
+        }
+      });
+    });
+
+    el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+  }
+
+  async function submitTutorQuestion({ questionText = "", audioWavBase64 = null, mode = "auto", autoSpeak = true }) {
+    if (!requireApiKeyOrOpenSettings()) return;
+    if (!currentArticle) return;
+
+    pauseForInterruption();
+
+    const anchorSentObj = flatSentences[currentSentenceIdx] || null;
+    const anchorLabel = anchorSentObj
+      ? `针对第 #${currentSentenceIdx + 1} 句${selectedPhrase ? ` · "${selectedPhrase.slice(0, 24)}"` : ""}`
+      : "";
+
+    // Optimistic placeholder message
+    const loadingBubble = document.createElement("div");
+    loadingBubble.className = "msg-bubble msg-assistant";
+    loadingBubble.textContent = audioWavBase64
+      ? "🎧 Gemini 正在识别你的语音并拆解语法/语境…"
+      : "🧠 Gemini 外教正在拆解句子结构与背景…";
+    const emptyHint = el.chatMessages.querySelector(".chat-empty");
+    if (emptyHint) emptyHint.remove();
+    el.chatMessages.appendChild(loadingBubble);
+    el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+
+    el.btnSendQuestion.disabled = true;
+
+    try {
+      const result = await window.GeminiService.askTutor({
+        article: currentArticle,
+        anchorSentence: anchorSentObj?.en || "",
+        anchorParagraphText: anchorSentObj?.paragraphText || "",
+        selectedText: selectedPhrase,
+        questionText,
+        audioWavBase64,
+        mode,
+        recentHistory: currentArticle.chatHistory,
+      });
+
+      const displayUserQ = audioWavBase64
+        ? `🎙️ ${result.user_question_transcript || "（语音提问）"}`
+        : questionText || result.user_question_transcript;
+
+      currentArticle.chatHistory.push({
+        role: "user",
+        text: displayUserQ,
+        anchorLabel,
+      });
+
+      currentArticle.chatHistory.push({
+        role: "assistant",
+        text: result.answer_markdown,
+        markdown: result.answer_markdown,
+        spokenReply: result.spoken_reply,
+        keyTakeaway: result.key_takeaway || null,
+      });
+
+      await saveArticleToDisk(currentArticle);
+      renderChatHistory();
+
+      const settings = window.GeminiService.getSettings();
+      if (autoSpeak && settings.autoSpeakReply && result.spoken_reply) {
+        speakSnippet(result.spoken_reply, true);
+      }
+    } catch (err) {
+      loadingBubble.remove();
+      showToast(err.message);
+    } finally {
+      el.btnSendQuestion.disabled = false;
+    }
+  }
+
+  // Voice Interruption Button & Shortcut (Alt+V)
+  async function toggleVoiceInterruption() {
+    if (!requireApiKeyOrOpenSettings()) return;
+
+    if (!window.VoiceRecorder.getIsRecording()) {
+      pauseForInterruption();
+      try {
+        await window.VoiceRecorder.startRecording((level) => {
+          el.meterFill.style.width = `${Math.max(8, Math.round(level * 100))}%`;
+        });
+        el.btnVoiceInterrupt.classList.add("recording");
+        el.voiceBtnIcon.textContent = "⏹";
+        el.voiceBtnText.textContent = "讲完了，点击发送给 Gemini";
+        el.recordingBar.classList.remove("hidden");
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else {
+      el.btnVoiceInterrupt.classList.remove("recording");
+      el.voiceBtnIcon.textContent = "🎙️";
+      el.voiceBtnText.textContent = "语音打断提问 (Alt+V)";
+      el.recordingBar.classList.add("hidden");
+
+      try {
+        const wavResult = await window.VoiceRecorder.stopRecording();
+        if (wavResult && wavResult.base64) {
+          await submitTutorQuestion({ audioWavBase64: wavResult.base64 });
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+  }
+
+  function cancelVoiceRecording() {
+    window.VoiceRecorder.cancelRecording();
+    el.btnVoiceInterrupt.classList.remove("recording");
+    el.voiceBtnIcon.textContent = "🎙️";
+    el.voiceBtnText.textContent = "语音打断提问 (Alt+V)";
+    el.recordingBar.classList.add("hidden");
+    showToast("已取消本次录音");
+  }
+
+  // Vocabulary Notebook & Anki/Markdown Export
+  function addVocabEntry(entry) {
+    const exists = vocabList.some(
+      (v) => v.word.toLowerCase() === entry.word.toLowerCase() && v.source_sentence === entry.source_sentence
+    );
+    if (exists) {
+      showToast(`「${entry.word}」已在生词本中`);
+      return;
+    }
+    vocabList.unshift({
+      id: "v_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      word: entry.word,
+      meaning_zh: entry.meaning_zh || "",
+      source_sentence: entry.source_sentence || "",
+      article_title: entry.article_title || "",
+      addedAt: new Date().toISOString(),
+    });
+    saveVocabToDisk();
+    showToast(`⭐ 已加入生词本：${entry.word}`);
+  }
+
+  function renderVocabModal() {
+    el.vocabTotalInfo.textContent = `共 ${vocabList.length} 条收藏`;
+    if (vocabList.length === 0) {
+      el.vocabListContainer.innerHTML = `<div class="chat-empty">暂无收藏词句。在文章中划选词组或点击外教答复下的「⭐ 收藏」即可添加。</div>`;
+      return;
+    }
+
+    el.vocabListContainer.innerHTML = vocabList
+      .map(
+        (v, idx) => `
+      <div class="vocab-row-card">
+        <div class="vocab-card-top">
+          <span class="vocab-word">${escapeHtml(v.word)}</span>
+          <div>
+            <button class="btn-mini" data-vlist-speak="${idx}">🔊 发音</button>
+            <button class="btn-mini" data-vlist-del="${idx}">删除</button>
+          </div>
+        </div>
+        <div class="vocab-meaning">${escapeHtml(v.meaning_zh)}</div>
+        ${v.source_sentence ? `<div class="vocab-note">原句：<em>${escapeHtml(v.source_sentence)}</em></div>` : ""}
+      </div>
+    `
+      )
+      .join("");
+
+    el.vocabListContainer.querySelectorAll("[data-vlist-speak]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = vocabList[parseInt(btn.getAttribute("data-vlist-speak"), 10)];
+        if (item) speakSnippet(item.word, false);
+      });
+    });
+
+    el.vocabListContainer.querySelectorAll("[data-vlist-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.getAttribute("data-vlist-del"), 10);
+        vocabList.splice(idx, 1);
+        saveVocabToDisk();
+        renderVocabModal();
+      });
+    });
+  }
+
+  function downloadBlobFile(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // PDF Importer Logic
+  async function refreshLocalPdfsList() {
+    if (!el.localPdfsBox) return;
+    try {
+      const res = await fetch("/api/pdfs");
+      if (!res.ok) return;
+      const list = await res.json();
+      if (!Array.isArray(list) || list.length === 0) {
+        el.localPdfsBox.classList.add("hidden");
+        return;
+      }
+      el.localPdfsBox.classList.remove("hidden");
+      el.localPdfsBox.innerHTML = `
+        <div class="local-pdfs-title">📂 检测到本地 C:\\workspace\\pdfs 目录下的期刊（点击直接加载选页）：</div>
+        <div class="local-pdfs-list">
+          ${list
+            .map(
+              (item, i) =>
+                `<button class="local-pdf-pill" data-local-pdf-idx="${i}">📰 ${escapeHtml(item.name)} <span class="muted-small">(${escapeHtml(
+                  item.sizeMB
+                )} MB)</span></button>`
+            )
+            .join("")}
+        </div>
+      `;
+      el.localPdfsBox.querySelectorAll("[data-local-pdf-idx]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const item = list[parseInt(btn.getAttribute("data-local-pdf-idx"), 10)];
+          if (!item) return;
+          btn.disabled = true;
+          const origHtml = btn.innerHTML;
+          btn.textContent = `⏳ 正在读取 ${item.name}…`;
+          try {
+            const pdfRes = await fetch(`/api/pdfs/${encodeURIComponent(item.name)}`);
+            if (!pdfRes.ok) throw new Error("读取本地 PDF 失败");
+            const blob = await pdfRes.blob();
+            const fileObj = new File([blob], item.name, { type: "application/pdf" });
+            await handlePdfFileSelected(fileObj, item.name);
+          } catch (err) {
+            showToast(err.message);
+          } finally {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+          }
+        });
+      });
+    } catch {
+      el.localPdfsBox.classList.add("hidden");
+    }
+  }
+
+  async function handlePdfFileSelected(file, localPdfName = "") {
+    if (!file) return;
+    try {
+      loadedLocalPdfName = localPdfName || "";
+      loadedPdfFileRef = file;
+      loadedPdfInfo = await window.PdfHelper.loadPdfFile(file);
+      el.pdfWorkspace.classList.remove("hidden");
+      el.tocResultBox.classList.add("hidden");
+      el.parseProgressBox.classList.add("hidden");
+      el.pdfFileNameLabel.textContent = loadedPdfInfo.fileName;
+      el.pdfMetaLabel.textContent = ` · 共 ${loadedPdfInfo.numPages} 页 (${loadedPdfInfo.sizeMB} MB)`;
+
+      // Smart default range: if <= 6 pages, select all; if full issue, suggest pages 9-11
+      if (loadedPdfInfo.numPages <= 6) {
+        el.pageRangeInput.value = `1-${loadedPdfInfo.numPages}`;
+        thumbStartPage = 1;
+      } else {
+        const suggestedEnd = Math.min(loadedPdfInfo.numPages, 11);
+        const suggestedStart = Math.min(9, suggestedEnd);
+        el.pageRangeInput.value = `${suggestedStart}-${suggestedEnd}`;
+        thumbStartPage = 1;
+      }
+      await renderThumbnailGrid();
+    } catch (err) {
+      showToast("加载 PDF 失败: " + err.message);
+    }
+  }
+
+  async function renderThumbnailGrid() {
+    if (!loadedPdfInfo) return;
+    const total = loadedPdfInfo.numPages;
+    const endPage = Math.min(total, thumbStartPage + THUMBS_PER_PAGE - 1);
+    el.thumbRangeLabel.textContent = `第 ${thumbStartPage}-${endPage} 页 / 共 ${total} 页`;
+    el.btnThumbPrev.disabled = thumbStartPage <= 1;
+    el.btnThumbNext.disabled = endPage >= total;
+
+    const selectedSet = new Set(window.PdfHelper.parsePageRange(el.pageRangeInput.value, total));
+    el.pdfThumbGrid.innerHTML = "";
+
+    for (let p = thumbStartPage; p <= endPage; p++) {
+      const card = document.createElement("div");
+      card.className = "pdf-thumb-card" + (selectedSet.has(p) ? " selected" : "");
+      card.innerHTML = `<canvas></canvas><div class="pdf-thumb-label">PDF 第 ${p} 页</div>`;
+      card.addEventListener("click", () => {
+        const currentSet = new Set(window.PdfHelper.parsePageRange(el.pageRangeInput.value, total));
+        if (currentSet.has(p)) currentSet.delete(p);
+        else currentSet.add(p);
+        const sorted = Array.from(currentSet).sort((a, b) => a - b);
+        el.pageRangeInput.value = sorted.join(", ");
+        card.classList.toggle("selected", currentSet.has(p));
+      });
+      el.pdfThumbGrid.appendChild(card);
+      const canvas = card.querySelector("canvas");
+      window.PdfHelper.renderPageToCanvas(p, canvas, 0.34).catch(() => {});
+    }
+  }
+
+  async function fileToBase64(file) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  async function runPdfParsing() {
+    if (!requireApiKeyOrOpenSettings()) return;
+    if (!loadedPdfInfo) {
+      showToast("请先选择一个 PDF 文件");
+      return;
+    }
+
+    const pages = window.PdfHelper.parsePageRange(el.pageRangeInput.value, loadedPdfInfo.numPages);
+    if (pages.length === 0) {
+      showToast("请输入有效的页码范围，例如 1-3 或 9-12");
+      return;
+    }
+
+    const usingAg = window.GeminiService.isUsingAntigravity();
+    const batchSize = usingAg ? 2 : 3;
+    const batches = window.PdfHelper.chunkArray(pages, batchSize);
+    el.btnStartPdfParse.disabled = true;
+    el.parseProgressBox.classList.remove("hidden");
+    el.parseProgressFill.style.width = "6%";
+
+    const newlyCreatedArticles = [];
+    try {
+      let cachedPdfBase64 = "";
+      if (usingAg && !loadedLocalPdfName && loadedPdfFileRef) {
+        cachedPdfBase64 = await fileToBase64(loadedPdfFileRef);
+      }
+
+      for (let i = 0; i < batches.length; i++) {
+        const batchPages = batches[i];
+        const label =
+          batchPages.length === 1
+            ? `p.${batchPages[0]}`
+            : `pp.${batchPages[0]}-${batchPages[batchPages.length - 1]}`;
+        el.parseProgressText.textContent = usingAg
+          ? `正在使用 Antigravity Ultra 解析版面 (${label}，批次 ${i + 1}/${batches.length})…`
+          : `正在用 Gemini 视觉重构版面 (${label}，批次 ${i + 1}/${batches.length})…`;
+        el.parseProgressFill.style.width = `${Math.round(((i + 0.35) / batches.length) * 100)}%`;
+
+        let extractedArticles;
+        if (usingAg) {
+          extractedArticles = await window.GeminiService.parsePdfViaAntigravity({
+            pdfName: loadedLocalPdfName,
+            pdfBase64: cachedPdfBase64,
+            pages: batchPages,
+            pageRangeLabel: label,
+          });
+        } else {
+          const inlineParts = await window.PdfHelper.extractPagesAsInlineParts(batchPages);
+          extractedArticles = await window.GeminiService.parseEconomistPages(inlineParts, label);
+        }
+
+        for (const art of extractedArticles) {
+          if (!art.paragraphs || art.paragraphs.length === 0) continue;
+          const record = {
+            id: "econ_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+            sourceFile: loadedPdfInfo.fileName,
+            pageRange: label,
+            createdAt: new Date().toISOString(),
+            section: art.section || "The Economist",
+            title: art.title || `Untitled (${label})`,
+            subtitle: art.subtitle || "",
+            summary_zh: art.summary_zh || "",
+            paragraphs: art.paragraphs,
+            vocabulary: art.vocabulary || [],
+            chatHistory: [],
+          };
+          await saveArticleToDisk(record);
+          articles.unshift(record);
+          newlyCreatedArticles.push(record);
+        }
+
+        el.parseProgressFill.style.width = `${Math.round(((i + 1) / batches.length) * 100)}%`;
+      }
+
+      if (newlyCreatedArticles.length === 0) {
+        showToast("所选页面未检测到正文文章（可能是纯封面或广告页），请尝试其他页码。");
+      } else {
+        showToast(`🎉 成功解析出 ${newlyCreatedArticles.length} 篇文章并已分类加入书架！`);
+        closeModal("importModal");
+        selectArticle(newlyCreatedArticles[0].id, false);
+        switchMainView("shelf");
+      }
+    } catch (err) {
+      showToast("解析失败: " + err.message, 5000);
+    } finally {
+      el.btnStartPdfParse.disabled = false;
+    }
+  }
+
+  function syncSettingsModalVisibility() {
+    const isAg = !el.selectAiProvider || el.selectAiProvider.value === "antigravity";
+    if (el.agSettingsBox) el.agSettingsBox.classList.toggle("hidden", !isAg);
+    if (el.geminiApiDetails) el.geminiApiDetails.open = !isAg;
+  }
+
+  // Settings Modal Population
+  function populateSettingsForm() {
+    const s = window.GeminiService.getSettings();
+    if (el.selectAiProvider) el.selectAiProvider.value = s.aiProvider || "antigravity";
+    if (el.selectAgModel) el.selectAgModel.value = s.antigravityModel || "gemini-helium-high";
+    el.inputApiKey.value = s.apiKey || "";
+    el.inputBaseUrl.value = s.baseUrl || "https://generativelanguage.googleapis.com";
+    el.selectParseModel.value = s.parseModel || "gemini-2.5-flash";
+    el.selectQaModel.value = s.qaModel || "gemini-2.5-flash";
+    el.inputTtsModel.value = s.ttsModel || "gemini-3.8-flash-lite-tts";
+    el.selectTtsVoice.value = s.ttsVoice || "Kore";
+    el.selectAccentMode.value = s.ttsAccentMode || "verbatim";
+    el.chkAutoSpeakReply.checked = s.autoSpeakReply !== false;
+    el.settingsTestResult.textContent = "";
+    syncSettingsModalVisibility();
+  }
+
+  function readSettingsFormAndSave() {
+    window.GeminiService.saveSettings({
+      aiProvider: el.selectAiProvider ? el.selectAiProvider.value : "antigravity",
+      antigravityModel: el.selectAgModel ? el.selectAgModel.value : "gemini-helium-high",
+      apiKey: el.inputApiKey.value,
+      baseUrl: el.inputBaseUrl.value,
+      parseModel: el.selectParseModel.value,
+      qaModel: el.selectQaModel.value,
+      ttsModel: el.inputTtsModel.value,
+      ttsVoice: el.selectTtsVoice.value,
+      ttsAccentMode: el.selectAccentMode.value,
+      autoSpeakReply: el.chkAutoSpeakReply.checked,
+    });
+    updateApiStatusIndicator();
+  }
+
+  async function reloadArticlesFromServer() {
+    try {
+      const artRes = await fetch("/api/articles");
+      if (artRes.ok) {
+        const list = await artRes.json();
+        if (Array.isArray(list) && list.length > 0) {
+          articles = list.map(normalizeArticleRecord);
+          renderArticleShelf();
+        }
+      }
+    } catch {}
+  }
+
+  // Event Bindings
+  function bindEvents() {
+    // Top View Navigation & Dedicated Shelf Events
+    if (el.btnNavShelf) {
+      el.btnNavShelf.addEventListener("click", () => switchMainView("shelf"));
+    }
+    if (el.btnNavReader) {
+      el.btnNavReader.addEventListener("click", () => switchMainView("reader"));
+    }
+    if (el.btnBackToShelf) {
+      el.btnBackToShelf.addEventListener("click", () => switchMainView("shelf"));
+    }
+    if (el.btnRefreshShelf) {
+      el.btnRefreshShelf.addEventListener("click", async () => {
+        await reloadArticlesFromServer();
+        showToast(`已刷新文章书架（当前共 ${articles.length} 篇）`);
+      });
+    }
+    if (el.shelfSearchInput) {
+      el.shelfSearchInput.addEventListener("input", () => {
+        shelfSearchQuery = el.shelfSearchInput.value;
+        renderArticleShelf();
+      });
+    }
+    if (el.btnClearSearch) {
+      el.btnClearSearch.addEventListener("click", () => {
+        shelfSearchQuery = "";
+        if (el.shelfSearchInput) el.shelfSearchInput.value = "";
+        renderArticleShelf();
+      });
+    }
+    if (el.shelfIssueSelect) {
+      el.shelfIssueSelect.addEventListener("change", () => {
+        shelfIssueFilter = el.shelfIssueSelect.value;
+        renderArticleShelf();
+      });
+    }
+    if (el.shelfStatusSelect) {
+      el.shelfStatusSelect.addEventListener("change", () => {
+        shelfStatusFilter = el.shelfStatusSelect.value;
+        renderArticleShelf();
+      });
+    }
+    if (el.shelfSortSelect) {
+      el.shelfSortSelect.addEventListener("change", () => {
+        shelfSortOrder = el.shelfSortSelect.value;
+        renderArticleShelf();
+      });
+    }
+    if (el.btnLayoutGrouped) {
+      el.btnLayoutGrouped.addEventListener("click", () => {
+        shelfLayoutMode = "grouped";
+        el.btnLayoutGrouped.classList.add("active");
+        el.btnLayoutGrid?.classList.remove("active");
+        renderArticleShelf();
+      });
+    }
+    if (el.btnLayoutGrid) {
+      el.btnLayoutGrid.addEventListener("click", () => {
+        shelfLayoutMode = "grid";
+        el.btnLayoutGrid.classList.add("active");
+        el.btnLayoutGrouped?.classList.remove("active");
+        renderArticleShelf();
+      });
+    }
+    if (el.btnResetFilters) {
+      el.btnResetFilters.addEventListener("click", () => {
+        shelfCategoryFilter = "ALL";
+        shelfIssueFilter = "ALL";
+        shelfStatusFilter = "ALL";
+        shelfSearchQuery = "";
+        if (el.shelfSearchInput) el.shelfSearchInput.value = "";
+        if (el.shelfIssueSelect) el.shelfIssueSelect.value = "ALL";
+        if (el.shelfStatusSelect) el.shelfStatusSelect.value = "ALL";
+        renderArticleShelf();
+      });
+    }
+    if (el.btnSaveCategory) {
+      el.btnSaveCategory.addEventListener("click", async () => {
+        const art = articles.find((a) => a.id === editingCategoryArticleId);
+        if (!art) return;
+        const customCat = el.inputCustomCategory.value.trim();
+        art.category = customCat || el.selectEditCategory.value || "Demo / Custom";
+        art.tags = el.inputEditTags.value
+          .replace(/，/g, ",")
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+        await saveArticleToDisk(art);
+        closeModal("categoryModal");
+        renderArticleShelf();
+        if (currentArticle && currentArticle.id === art.id) renderCurrentArticleBody();
+        showToast(`✅ 已更新《${art.title}》的分类为：${art.category}`);
+      });
+    }
+    if (el.btnToggleArticleDone) {
+      el.btnToggleArticleDone.addEventListener("click", async () => {
+        if (!currentArticle) return;
+        currentArticle.studyStatus = currentArticle.studyStatus === "done" ? "unread" : "done";
+        await saveArticleToDisk(currentArticle);
+        updateReaderDoneButton();
+        showToast(currentArticle.studyStatus === "done" ? "✓ 已标记本文为已精读" : "已恢复为未读状态");
+      });
+    }
+    if (el.btnPrevArticle) {
+      el.btnPrevArticle.addEventListener("click", () => {
+        if (!currentArticle || !lastFilteredArticleIds.length) return;
+        const pos = lastFilteredArticleIds.indexOf(currentArticle.id);
+        const prevId = pos > 0 ? lastFilteredArticleIds[pos - 1] : lastFilteredArticleIds[lastFilteredArticleIds.length - 1];
+        selectArticle(prevId, true);
+      });
+    }
+    if (el.btnNextArticle) {
+      el.btnNextArticle.addEventListener("click", () => {
+        if (!currentArticle || !lastFilteredArticleIds.length) return;
+        const pos = lastFilteredArticleIds.indexOf(currentArticle.id);
+        const nextId = pos >= 0 && pos + 1 < lastFilteredArticleIds.length ? lastFilteredArticleIds[pos + 1] : lastFilteredArticleIds[0];
+        selectArticle(nextId, true);
+      });
+    }
+
+    // Player Controls
+    el.btnPlayPause.addEventListener("click", () => {
+      if (isPlayingArticle) {
+        stopAllPlayback();
+        el.ttsStatusText.textContent = "已暂停";
+      } else {
+        playSentenceAt(currentSentenceIdx, true);
+      }
+    });
+
+    el.btnPrevSent.addEventListener("click", () => {
+      const prev = Math.max(0, currentSentenceIdx - 1);
+      if (isPlayingArticle) playSentenceAt(prev, true);
+      else updateAnchorSentenceUI(prev, true);
+    });
+
+    el.btnNextSent.addEventListener("click", () => {
+      const next = Math.min(flatSentences.length - 1, currentSentenceIdx + 1);
+      if (isPlayingArticle) playSentenceAt(next, true);
+      else updateAnchorSentenceUI(next, true);
+    });
+
+    el.btnLoopSent.addEventListener("click", () => {
+      isLoopingSentence = !isLoopingSentence;
+      el.btnLoopSent.classList.toggle("active", isLoopingSentence);
+      showToast(isLoopingSentence ? "已开启单句循环跟读 (Shadowing)" : "已切换为连续朗读");
+    });
+
+    el.selectSpeed.addEventListener("change", () => {
+      articleAudio.playbackRate = parseFloat(el.selectSpeed.value) || 1.0;
+    });
+
+    el.btnToggleZh.addEventListener("click", () => {
+      const active = document.body.classList.toggle("show-bilingual");
+      el.btnToggleZh.classList.toggle("active", active);
+    });
+
+    el.btnPlayAnchor.addEventListener("click", () => {
+      playSentenceAt(currentSentenceIdx, false);
+    });
+
+    // Quick Tutor Chips
+    document.querySelectorAll(".quick-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const mode = chip.getAttribute("data-mode");
+        const labels = {
+          grammar: "请拆解当前句子的语法主干、从句/非谓语结构与修辞特点。",
+          meaning: "请结合全文背景解释这句话的深层含义与作者态度。",
+          vocab: "请提炼这句话里的经济学人地道词汇/短语搭配，并给仿写例句。",
+        };
+        submitTutorQuestion({ questionText: labels[mode], mode, autoSpeak: false });
+      });
+    });
+
+    // Text Question Form
+    el.questionForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = el.questionInput.value.trim();
+      if (!q) return;
+      el.questionInput.value = "";
+      submitTutorQuestion({ questionText: q });
+    });
+
+    el.questionInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        el.questionForm.requestSubmit();
+      }
+    });
+
+    el.btnClearChat.addEventListener("click", async () => {
+      if (!currentArticle) return;
+      currentArticle.chatHistory = [];
+      await saveArticleToDisk(currentArticle);
+      renderChatHistory();
+    });
+
+    // Voice Interruption & Resume
+    el.btnVoiceInterrupt.addEventListener("click", toggleVoiceInterruption);
+    el.btnCancelRec.addEventListener("click", cancelVoiceRecording);
+    el.btnResumeReading.addEventListener("click", () => {
+      playSentenceAt(currentSentenceIdx, true);
+    });
+
+    // Global Keyboard Shortcuts
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey && (e.key === "v" || e.key === "V")) {
+        e.preventDefault();
+        toggleVoiceInterruption();
+        return;
+      }
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (!document.querySelector(".modal-backdrop:not(.hidden)")) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          el.btnPrevSent.click();
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          el.btnNextSent.click();
+        }
+      }
+    });
+
+    // Theme Toggle
+    el.btnThemeToggle.addEventListener("click", () => {
+      const isDark = document.body.classList.toggle("dark-mode");
+      el.themeIcon.textContent = isDark ? "☀️" : "🌙";
+      localStorage.setItem("econ_dark_mode", isDark ? "1" : "0");
+    });
+
+    // Modal Open / Close
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => closeModal(btn.getAttribute("data-close-modal")));
+    });
+
+    el.btnImportPdf.addEventListener("click", () => {
+      openModal("importModal");
+      refreshLocalPdfsList();
+    });
+    if (el.btnOpenExternal) {
+      el.btnOpenExternal.addEventListener("click", openInSystemBrowser);
+    }
+    if (el.btnOpenExternalBanner) {
+      el.btnOpenExternalBanner.addEventListener("click", openInSystemBrowser);
+    }
+    el.btnSettings.addEventListener("click", () => {
+      populateSettingsForm();
+      openModal("settingsModal");
+    });
+    if (el.selectAiProvider) {
+      el.selectAiProvider.addEventListener("change", syncSettingsModalVisibility);
+    }
+    el.btnVocabDrawer.addEventListener("click", () => {
+      renderVocabModal();
+      openModal("vocabModal");
+    });
+
+    // Import Modal Tabs
+    document.querySelectorAll("[data-import-tab]").forEach((tabBtn) => {
+      tabBtn.addEventListener("click", () => {
+        document.querySelectorAll("[data-import-tab]").forEach((b) => b.classList.remove("active"));
+        tabBtn.classList.add("active");
+        const target = tabBtn.getAttribute("data-import-tab");
+        document.getElementById("importTabPdf").classList.toggle("hidden", target !== "pdf");
+        document.getElementById("importTabText").classList.toggle("hidden", target !== "text");
+      });
+    });
+
+    // PDF Drag & Drop + Input
+    el.pdfDropZone.addEventListener("click", () => el.pdfFileInput.click());
+    el.pdfFileInput.addEventListener("change", (e) => handlePdfFileSelected(e.target.files[0]));
+    el.pdfDropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      el.pdfDropZone.classList.add("dragover");
+    });
+    el.pdfDropZone.addEventListener("dragleave", () => el.pdfDropZone.classList.remove("dragover"));
+    el.pdfDropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      el.pdfDropZone.classList.remove("dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handlePdfFileSelected(file);
+    });
+
+    el.btnThumbPrev.addEventListener("click", () => {
+      thumbStartPage = Math.max(1, thumbStartPage - THUMBS_PER_PAGE);
+      renderThumbnailGrid();
+    });
+    el.btnThumbNext.addEventListener("click", () => {
+      if (!loadedPdfInfo) return;
+      if (thumbStartPage + THUMBS_PER_PAGE <= loadedPdfInfo.numPages) {
+        thumbStartPage += THUMBS_PER_PAGE;
+        renderThumbnailGrid();
+      }
+    });
+    el.pageRangeInput.addEventListener("change", () => renderThumbnailGrid());
+
+    el.btnScanToc.addEventListener("click", async () => {
+      if (!requireApiKeyOrOpenSettings() || !loadedPdfInfo) return;
+      const usingAg = window.GeminiService.isUsingAntigravity();
+      el.btnScanToc.disabled = true;
+      el.tocResultBox.classList.remove("hidden");
+      el.tocResultBox.textContent = usingAg
+        ? "🔍 Antigravity Ultra 正在扫描前几页目录…"
+        : "🔍 Gemini 正在扫描前几页目录…";
+      try {
+        let toc;
+        if (usingAg) {
+          let b64 = "";
+          if (!loadedLocalPdfName && loadedPdfFileRef) {
+            b64 = await fileToBase64(loadedPdfFileRef);
+          }
+          toc = await window.GeminiService.scanTocViaAntigravity({
+            pdfName: loadedLocalPdfName,
+            pdfBase64: b64,
+          });
+        } else {
+          const tocPages = [];
+          for (let p = 2; p <= Math.min(5, loadedPdfInfo.numPages); p++) tocPages.push(p);
+          if (tocPages.length === 0) tocPages.push(1);
+          const parts = await window.PdfHelper.extractPagesAsInlineParts(tocPages);
+          toc = await window.GeminiService.scanTableOfContents(parts);
+        }
+        if (!toc.items || toc.items.length === 0) {
+          el.tocResultBox.textContent = "未在第 2-5 页识别到目录条目，请直接在下方缩略图浏览选择页码。";
+        } else {
+          el.tocResultBox.innerHTML =
+            `<strong>📑 识别到的目录（注意：印刷页码通常比 PDF 物理页码小 1~2 页）：</strong>` +
+            toc.items
+              .map(
+                (it) =>
+                  `<div class="toc-row"><span><strong>[${escapeHtml(it.section)}]</strong> ${escapeHtml(
+                    it.title
+                  )}</span><span>印刷页 p.${escapeHtml(it.printed_page)}</span></div>`
+              )
+              .join("");
+        }
+      } catch (err) {
+        el.tocResultBox.textContent = "目录扫描失败: " + err.message;
+      } finally {
+        el.btnScanToc.disabled = false;
+      }
+    });
+
+    el.btnStartPdfParse.addEventListener("click", runPdfParsing);
+
+    // Raw Text Parsing
+    el.btnStartTextParse.addEventListener("click", async () => {
+      if (!requireApiKeyOrOpenSettings()) return;
+      const raw = el.rawTextInput.value.trim();
+      if (raw.length < 30) {
+        showToast("请粘贴至少一段英文文章内容");
+        return;
+      }
+      el.btnStartTextParse.disabled = true;
+      el.rawParseStatus.textContent = "Gemini 正在分句、翻译并提炼核心词汇…";
+      try {
+        const art = await window.GeminiService.parseRawTextArticle(raw, el.rawTitleInput.value.trim());
+        const record = {
+          id: "econ_txt_" + Date.now(),
+          sourceFile: "Pasted Text",
+          pageRange: "Text",
+          createdAt: new Date().toISOString(),
+          section: art.section || "The Economist",
+          title: art.title || el.rawTitleInput.value.trim() || "Custom English Article",
+          subtitle: art.subtitle || "",
+          summary_zh: art.summary_zh || "",
+          paragraphs: art.paragraphs || [],
+          vocabulary: art.vocabulary || [],
+          chatHistory: [],
+        };
+        await saveArticleToDisk(record);
+        articles.unshift(record);
+        el.rawTextInput.value = "";
+        el.rawTitleInput.value = "";
+        el.rawParseStatus.textContent = "";
+        closeModal("importModal");
+        selectArticle(record.id, true);
+        showToast("🎉 英文文章解析完成！");
+      } catch (err) {
+        el.rawParseStatus.textContent = "解析失败: " + err.message;
+      } finally {
+        el.btnStartTextParse.disabled = false;
+      }
+    });
+
+    // Settings Save & Test
+    el.btnTestApi.addEventListener("click", async () => {
+      readSettingsFormAndSave();
+      el.settingsTestResult.style.color = "var(--text-secondary)";
+      el.settingsTestResult.textContent = "正在连接 Gemini API 同时验证文本与语音模型…";
+      try {
+        const reply = await window.GeminiService.testConnection();
+        populateSettingsForm();
+        el.settingsTestResult.style.color = "#16a34a";
+        el.settingsTestResult.textContent = `✅ ${reply}`;
+      } catch (err) {
+        el.settingsTestResult.style.color = "#dc2626";
+        el.settingsTestResult.textContent = `❌ ${err.message}`;
+      }
+    });
+
+    el.btnSaveSettings.addEventListener("click", () => {
+      readSettingsFormAndSave();
+      closeModal("settingsModal");
+      showToast("✅ Gemini API 设置已保存");
+    });
+
+    // Vocab Export
+    el.btnExportAnki.addEventListener("click", () => {
+      if (!vocabList.length) return showToast("生词本为空");
+      const tsv = vocabList
+        .map((v) =>
+          [v.word, v.meaning_zh, v.source_sentence, v.article_title]
+            .map((col) => String(col || "").replace(/[\t\r\n]+/g, " "))
+            .join("\t")
+        )
+        .join("\n");
+      downloadBlobFile("economist_vocab_anki.tsv", tsv, "text/tab-separated-values;charset=utf-8");
+    });
+
+    el.btnExportMd.addEventListener("click", () => {
+      if (!vocabList.length) return showToast("生词本为空");
+      const md =
+        "# 《经济学人》精读生词与长难句笔记\n\n" +
+        vocabList
+          .map(
+            (v, i) =>
+              `### ${i + 1}. ${v.word}\n- **释义/用法**：${v.meaning_zh}\n- **原句**：*${v.source_sentence}*\n- **来源**：${v.article_title}\n`
+          )
+          .join("\n");
+      downloadBlobFile("economist_vocab_notes.md", md, "text/markdown;charset=utf-8");
+    });
+  }
+
+  // Bootstrap Application
+  async function init() {
+    if (localStorage.getItem("econ_dark_mode") === "1") {
+      document.body.classList.add("dark-mode");
+      el.themeIcon.textContent = "☀️";
+    }
+
+    if (navigator.webdriver === true && el.idePreviewBanner) {
+      el.idePreviewBanner.classList.remove("hidden");
+    }
+
+    await window.GeminiService.checkAntigravityStatus();
+    updateApiStatusIndicator();
+    bindEvents();
+
+    try {
+      const [artRes, vocRes] = await Promise.all([fetch("/api/articles"), fetch("/api/vocab")]);
+      if (artRes.ok) articles = await artRes.json();
+      if (vocRes.ok) vocabList = await vocRes.json();
+    } catch {
+      articles = [];
+      vocabList = [];
+    }
+
+    if (!Array.isArray(articles) || articles.length === 0) {
+      const demo = structuredClone(window.SAMPLE_ECONOMIST_ARTICLE);
+      articles = [demo];
+      await saveArticleToDisk(demo);
+    }
+
+    articles.forEach(normalizeArticleRecord);
+    el.vocabCountBadge.textContent = String(vocabList.length || 0);
+    // Pre-select the first magazine article in cover-to-cover page order
+    const sortedByPage = articles.slice().sort((a, b) => a.pageNumber - b.pageNumber);
+    selectArticle(sortedByPage[0].id, false);
+    switchMainView("shelf");
+  }
+
+  init();
+})();
